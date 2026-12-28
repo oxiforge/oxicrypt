@@ -219,8 +219,8 @@ pub enum Error {
     /// crate when the library reports a result that cannot be right.
     Internal,
     /// Code 22 from a signature verification: the signature did not verify.
-    /// ML-DSA verification also returns it for a signature or key that does
-    /// not decode and a context over 255 bytes. ECDSA verification returns
+    /// ML-DSA verification also returns it for a signature that does not
+    /// decode and a context over 255 bytes. ECDSA verification returns
     /// [`Error::InvalidInput`] for an invalid key and for an `r` or `s` out of
     /// range, and RSA verification for an invalid key and for a signature that
     /// is not below the modulus.

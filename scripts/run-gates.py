@@ -616,7 +616,7 @@ def toolchain():
 def outside_files():
     """The files outside the tree that a gate reads: the Security Policy, found
     as `tools/doc-guard` finds it, the entropy-assessment data, found as
-    `oxicrypt-maxwell` finds them, and the settings of Cargo and nextest."""
+    `oxicrypt-maxwell` finds them, and the settings of Cargo, nextest and git."""
     home = os.path.expanduser("~")
     policy = os.environ.get("OXICRYPT_SECURITY_POLICY") or f"{home}/repos/oxicrypt-policy"
     if os.path.isdir(policy):

@@ -52,8 +52,8 @@ impl AlgorithmHandler for KasEccSscHandler {
 ///   and `z`. Vendored offline kat-slice fixtures use a deterministic
 ///   shape — `d` and `peerPublicKeyX`/`peerPublicKeyY` per test,
 ///   response just `z` — detected by `peerPublicKeyX` presence. No
-///   service takes a private key, so these reach the computation
-///   through the crate's testing interface.
+///   service takes the bytes of a private key, so these reach the
+///   computation through the crate's testing interface.
 /// - **VAL** (validation): IUT computes `z` from supplied
 ///   `ephemeralPrivateIut` + server's ephemeral public key, through the
 ///   same testing interface, compares against the candidate `z` shipped
@@ -350,8 +350,7 @@ fn decode_uncompressed_p384(
     Ok(pk)
 }
 
-/// Equal-length constant-time byte-slice equality. A length mismatch
-/// is reported as `false` without entering the byte loop.
+/// Whether two byte slices are equal; `false` when their lengths differ.
 fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;

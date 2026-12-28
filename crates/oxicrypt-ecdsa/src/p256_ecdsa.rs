@@ -17,9 +17,9 @@
 //! [`oxicrypt_module::require_self_test_started`]. [`self_test`] and the
 //! testing interfaces call that one too. It admits a call when the module is
 //! `Operational`, or is in `SelfTest` on the thread running the power-up
-//! self-tests. SHA-256 is
-//! reached via [`oxicrypt_sha::sha256::Sha256::new_internal`] for the same
-//! reason.
+//! self-tests. SHA-256 is reached through
+//! [`oxicrypt_sha::sha256::Sha256::new_internal`], which admits the same
+//! calls.
 //!
 //! # Testing interfaces
 //!
@@ -224,11 +224,11 @@ fn verify_unchecked(
     msg: &[u8],
     sig: &[u8; SIGNATURE_LEN],
 ) -> Result<(), SignatureError> {
-    // The steps of FIPS 186-5 §6.4.2, in order.
-    // 1. Decode public key.
+    // FIPS 186-5 §6.4.2. The numbers are its steps; it asks for the
+    // validity of the public key before them.
     let q = decode_public_key(pk_bytes).ok_or(Error::InvalidInput)?;
 
-    // 2. Parse (r, s) and enforce r, s in [1, n-1].
+    // 1. r and s are in [1, n-1].
     let mut r_bytes = Zeroizing::new([0u8; 32]);
     let mut s_bytes = Zeroizing::new([0u8; 32]);
     r_bytes.copy_from_slice(&sig[..32]);
@@ -239,21 +239,21 @@ fn verify_unchecked(
         return Err(Error::InvalidInput.into());
     }
 
-    // 3. e = SHA-256(msg) mod n.
+    // 2 and 3. e from SHA-256(msg).
     let e = hash_message_to_scalar(msg)?;
 
-    // 4. w = s^-1 mod n ; u1 = e*w ; u2 = r*w.
+    // 4 and 5. w = s^-1 mod n, u1 = e*w, u2 = r*w.
     let w = s.invert();
     let u1 = e.mul(&w);
     let u2 = r.mul(&w);
 
-    // 5. (x1, y1) = u1*G + u2*Q. Reject if the sum is the identity.
+    // 6. (x1, y1) = u1*G + u2*Q. Reject the identity.
     let p1 = Point::generator().mul(&u1);
     let p2 = q.mul(&u2);
     let sum = point_add(p1, &p2);
     let (x1, _y1) = sum.to_affine().ok_or(SignatureError::Mismatch)?;
 
-    // 6. Accept iff (x1 mod n) == r.
+    // 7 to 9. Accept iff (x1 mod n) == r.
     let x1_bytes = Zeroizing::new(x1.to_bytes());
     let x1_mod_n = Scalar::from_bytes_reduced(&x1_bytes);
     if x1_mod_n.ct_eq(&r) == 1 {
@@ -433,9 +433,8 @@ pub fn verify(
 // ------------------------------------------------------------------
 
 /// Hash `msg` with SHA-256 and reduce the resulting 32-byte digest
-/// mod `n`. For P-256 the digest width and field width are both 256
-/// bits, so FIPS 186-5 §6.4.1's left-truncation step is a no-op and
-/// only the modular reduction remains.
+/// mod `n`. The digest and `n` are both 256 bits long, so FIPS 186-5
+/// §6.4.1 step 2a truncates nothing.
 fn hash_message_to_scalar(msg: &[u8]) -> Result<Scalar, Error> {
     let mut h = Sha256::new_internal()?;
     h.update(msg);
@@ -531,7 +530,8 @@ impl EcdsaP256PrivateKey {
     /// # Errors
     ///
     /// Returns [`Error::NotOperational`] unless the module is
-    /// `Operational`, [`Error::RbgTooWeak`] before
+    /// `Operational`, [`Error::AlgorithmRestricted`] when the active profile
+    /// does not admit P-256 key generation, [`Error::RbgTooWeak`] before
     /// any draw if the random bit generator reports less than
     /// [`crate::p256_keygen::RBG_STRENGTH_BITS`], [`Error::Rbg`] if the random
     /// bit generator produces no output, or 64 outputs in a row that the
@@ -554,7 +554,8 @@ impl EcdsaP256PrivateKey {
     /// # Errors
     ///
     /// Returns [`Error::NotOperational`] unless the module is
-    /// `Operational`, [`Error::RbgTooWeak`] before
+    /// `Operational`, [`Error::AlgorithmRestricted`] when the active profile
+    /// does not admit P-256 key generation, [`Error::RbgTooWeak`] before
     /// any draw if the random bit generator reports less than
     /// [`crate::p256_keygen::RBG_STRENGTH_BITS`], [`Error::Rbg`] if the random
     /// bit generator produces no output, or 64 outputs in a row that the
@@ -584,12 +585,14 @@ impl EcdsaP256PrivateKey {
     /// # Errors
     ///
     /// Returns [`Error::NotOperational`] unless the module is
-    /// `Operational`, [`Error::RbgTooWeak`] before
+    /// `Operational`, [`Error::AlgorithmRestricted`] when the active profile
+    /// does not admit P-256 signing, [`Error::RbgTooWeak`] before
     /// any draw if the random bit generator reports less than
     /// [`crate::p256_keygen::RBG_STRENGTH_BITS`], [`Error::Rbg`] if the random
     /// bit generator produces no output, or 64 outputs in a row that the
     /// sampler rejects, or [`Error::InvalidInput`] if no `k` within the cap
-    /// gives a non-zero `r` and `s`.
+    /// gives a non-zero `r` and `s`, or the message is longer than SHA-256
+    /// accepts (unproven: no test hashes one of 2^61 bytes here).
     pub fn sign_sha256<R: Rbg>(
         &self,
         drbg: &mut R,
@@ -784,6 +787,12 @@ const KAT_SIGNATURE: [u8; 64] = [
 /// (public-key derivation, sign with fixed `k`, verify) and checks a
 /// tampered signature is rejected. Wired into the module state
 /// machine via a [`oxicrypt_module::KatEntry`].
+///
+/// # Errors
+///
+/// [`SelfTestFailure`] when an answer differs, the altered signature is not
+/// refused as a mismatch, or the module is neither `Operational` nor in
+/// `SelfTest` on this thread.
 pub fn self_test() -> Result<(), SelfTestFailure> {
     let pk = derive_public_key_guarded(&KAT_D).map_err(|_| SelfTestFailure)?;
     if pk != KAT_PUBLIC_KEY {

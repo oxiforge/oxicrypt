@@ -1,16 +1,9 @@
-//! oxicrypt playground — kick the tires on the module APIs.
+//! A walk through some of the module's Rust services: SHA-256, HMAC,
+//! AES-GCM, HMAC_DRBG, ECDSA, Ed25519 and ECDH. Not for production use.
 //!
-//! This is NOT part of the workspace. Build and run it standalone:
+//! It is outside the workspace, so build it in its own directory:
 //!
 //!     cd playground && cargo run
-//!
-//! It walks through the main algorithm families the way an evaluating
-//! developer would: initialize the module, hash something, HMAC
-//! something, encrypt with AES-GCM, spin up a DRBG, sign with ECDSA
-//! and Ed25519, and do an ECDH key agreement.
-//!
-//! Nothing here is production code — it's a scratchpad for learning
-//! the API surface.
 
 use oxicrypt_sha::{sha256, Sha256};
 use oxicrypt_sha::sha256::{BLOCK_SIZE as SHA256_BLOCK_SIZE, DIGEST_SIZE as SHA256_DIGEST_SIZE};
@@ -186,7 +179,6 @@ fn main() {
     println!("╚══════════════════════════════════════════════════╝");
 }
 
-/// Quick hex encoder for display.
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }

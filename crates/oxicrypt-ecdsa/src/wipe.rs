@@ -1,5 +1,6 @@
 //! Zeroization of the arithmetic types of both curves, of the arrays their
-//! routines work in, and of the keys, draws and secrets of ECDH.
+//! routines work in, of the draws the scalar samplers reject, and of the
+//! keys and secrets of ECDH.
 //!
 //! These wipes go through [`wipe`], for limbs, or [`wipe_bytes`]. Each
 //! takes the identity of what it clears as a [`WipedLimbs`]: the `Drop` of

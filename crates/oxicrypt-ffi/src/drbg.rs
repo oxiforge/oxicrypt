@@ -123,27 +123,21 @@ pub(crate) trait TypedDrbg {
     fn handle(&mut self) -> &mut OxiHandle<Self::Inner>;
 }
 
-/// Reaches the DRBG a typed handle holds, the one path every function that
-/// uses a typed handle's DRBG takes.
+/// Reaches the DRBG a typed handle holds, for the ECDSA, RSA and DH
+/// functions that take one. The `_reseed_from_module` and `_generate`
+/// functions do not use it: they check the input length between the two
+/// handle checks made here.
 ///
 /// It returns, in this order, `NullPointer` for a NULL `h`, `InvalidInput`
 /// for a handle instantiated by another process (a copy inherited across
 /// fork), and `Uninstantiated` for a handle with no current instantiation.
 ///
-/// Its callers place the module checks in one of two ways:
-///
-/// - `_reseed_from_module` and `_generate` check their pointers, then run
-///   `require_operational` and `require_allowed`, then call this. A module
-///   that is not operational returns `NotOperational = 1` from them
-///   whatever the handle's state.
-/// - The key generation, signing and encryption functions that take a
-///   typed handle (ECDSA, RSA and DH) check their pointers, call
-///   this, and then call the service, which runs `require_operational`
-///   and `require_allowed` itself before it draws from the DRBG. A module
-///   that is not operational returns `NotOperational = 1` from them only
-///   for a handle this process instantiated; a handle from another process
-///   returns `InvalidInput = 5` and one with no current instantiation
-///   returns `Uninstantiated = 8` first.
+/// Its callers check their pointers, call this, and then call the service,
+/// which runs `require_operational` and `require_allowed` itself before it
+/// draws from the DRBG. A module that is not operational returns
+/// `NotOperational = 1` from them only for a handle this process
+/// instantiated; a handle from another process returns `InvalidInput = 5`
+/// and one with no current instantiation returns `Uninstantiated = 8` first.
 ///
 /// # Safety
 ///
@@ -314,7 +308,7 @@ where
 /// # Safety
 ///
 /// `h` must be NULL or a live handle nothing else reaches during the call.
-/// `out` must be valid for writes of `out_len` bytes. A non-NULL
+/// `out` must be NULL or valid for writes of `out_len` bytes. A non-NULL
 /// `additional` must be valid for reads of `additional_len` bytes.
 #[allow(
     clippy::too_many_arguments,
@@ -452,7 +446,7 @@ impl TypedDrbg for OxiHmacDrbgSha256 {
 ///
 /// # Safety
 ///
-/// `out_handle` must be a valid pointer to a writable
+/// `out_handle` must be NULL or a valid pointer to a writable
 /// `*mut OxiHmacDrbgSha256`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_hmac_drbg_sha256_new(
@@ -626,9 +620,8 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha256_reseed_from_module(
 ///
 /// `handle` must be NULL or a live handle from
 /// [`oxi_hmac_drbg_sha256_new`], not in use by another call.
-/// `out` must point to ≥ `out_len` writable bytes (or `out_len == 0`).
-/// `additional_input` must point to ≥ `additional_input_len`
-/// readable bytes when `additional_input_len > 0`.
+/// A non-NULL `out` must be valid for writes of `out_len` bytes, and a
+/// non-NULL `additional_input` for reads of `additional_input_len` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_hmac_drbg_sha256_generate(
     handle: *mut OxiHmacDrbgSha256,
@@ -685,7 +678,7 @@ impl TypedDrbg for OxiHmacDrbgSha384 {
 ///
 /// # Safety
 ///
-/// `out_handle` must be a valid pointer to a writable
+/// `out_handle` must be NULL or a valid pointer to a writable
 /// `*mut OxiHmacDrbgSha384`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_hmac_drbg_sha384_new(
@@ -794,9 +787,8 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha384_reseed_from_module(
 ///
 /// `handle` must be NULL or a live handle from
 /// [`oxi_hmac_drbg_sha384_new`], not in use by another call.
-/// `out` must point to ≥ `out_len` writable bytes.
-/// `additional_input` must point to ≥ `additional_input_len`
-/// readable bytes when `additional_input_len > 0`.
+/// A non-NULL `out` must be valid for writes of `out_len` bytes, and a
+/// non-NULL `additional_input` for reads of `additional_input_len` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_hmac_drbg_sha384_generate(
     handle: *mut OxiHmacDrbgSha384,
@@ -851,7 +843,7 @@ impl TypedDrbg for OxiHmacDrbgSha512 {
 ///
 /// # Safety
 ///
-/// `out_handle` must be a valid pointer to a writable
+/// `out_handle` must be NULL or a valid pointer to a writable
 /// `*mut OxiHmacDrbgSha512`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_hmac_drbg_sha512_new(
@@ -958,9 +950,8 @@ pub unsafe extern "C" fn oxi_hmac_drbg_sha512_reseed_from_module(
 ///
 /// `handle` must be NULL or a live handle from
 /// [`oxi_hmac_drbg_sha512_new`], not in use by another call.
-/// `out` must point to ≥ `out_len` writable bytes.
-/// `additional_input` must point to ≥ `additional_input_len`
-/// readable bytes when `additional_input_len > 0`.
+/// A non-NULL `out` must be valid for writes of `out_len` bytes, and a
+/// non-NULL `additional_input` for reads of `additional_input_len` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_hmac_drbg_sha512_generate(
     handle: *mut OxiHmacDrbgSha512,
@@ -1017,7 +1008,7 @@ impl TypedDrbg for OxiHashDrbgSha256 {
 ///
 /// # Safety
 ///
-/// `out_handle` must be a valid pointer to a writable
+/// `out_handle` must be NULL or a valid pointer to a writable
 /// `*mut OxiHashDrbgSha256`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_hash_drbg_sha256_new(
@@ -1122,9 +1113,8 @@ pub unsafe extern "C" fn oxi_hash_drbg_sha256_reseed_from_module(
 ///
 /// `handle` must be NULL or a live handle from
 /// [`oxi_hash_drbg_sha256_new`], not in use by another call.
-/// `out` must point to ≥ `out_len` writable bytes.
-/// `additional_input` must point to ≥ `additional_input_len`
-/// readable bytes when `additional_input_len > 0`.
+/// A non-NULL `out` must be valid for writes of `out_len` bytes, and a
+/// non-NULL `additional_input` for reads of `additional_input_len` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_hash_drbg_sha256_generate(
     handle: *mut OxiHashDrbgSha256,
@@ -1174,11 +1164,12 @@ impl TypedDrbg for OxiHashDrbgSha384 {
 /// `OxiDrbg` handle for the same DRBG. This function is removed at ABI 5,
 /// the next ABI number.
 ///
-/// Allocate a new, uninstantiated Hash_DRBG-SHA-384 handle.
+/// Allocate a new, uninstantiated Hash_DRBG-SHA-384 handle. See
+/// [`oxi_hmac_drbg_sha256_new`] for the full contract.
 ///
 /// # Safety
 ///
-/// `out_handle` must be a valid pointer to a writable
+/// `out_handle` must be NULL or a valid pointer to a writable
 /// `*mut OxiHashDrbgSha384`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_hash_drbg_sha384_new(
@@ -1281,9 +1272,8 @@ pub unsafe extern "C" fn oxi_hash_drbg_sha384_reseed_from_module(
 ///
 /// `handle` must be NULL or a live handle from
 /// [`oxi_hash_drbg_sha384_new`], not in use by another call.
-/// `out` must point to ≥ `out_len` writable bytes.
-/// `additional_input` must point to ≥ `additional_input_len`
-/// readable bytes when `additional_input_len > 0`.
+/// A non-NULL `out` must be valid for writes of `out_len` bytes, and a
+/// non-NULL `additional_input` for reads of `additional_input_len` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_hash_drbg_sha384_generate(
     handle: *mut OxiHashDrbgSha384,
@@ -1333,11 +1323,12 @@ impl TypedDrbg for OxiHashDrbgSha512 {
 /// `OxiDrbg` handle for the same DRBG. This function is removed at ABI 5,
 /// the next ABI number.
 ///
-/// Allocate a new, uninstantiated Hash_DRBG-SHA-512 handle.
+/// Allocate a new, uninstantiated Hash_DRBG-SHA-512 handle. See
+/// [`oxi_hmac_drbg_sha256_new`] for the full contract.
 ///
 /// # Safety
 ///
-/// `out_handle` must be a valid pointer to a writable
+/// `out_handle` must be NULL or a valid pointer to a writable
 /// `*mut OxiHashDrbgSha512`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_hash_drbg_sha512_new(
@@ -1440,9 +1431,8 @@ pub unsafe extern "C" fn oxi_hash_drbg_sha512_reseed_from_module(
 ///
 /// `handle` must be NULL or a live handle from
 /// [`oxi_hash_drbg_sha512_new`], not in use by another call.
-/// `out` must point to ≥ `out_len` writable bytes.
-/// `additional_input` must point to ≥ `additional_input_len`
-/// readable bytes when `additional_input_len > 0`.
+/// A non-NULL `out` must be valid for writes of `out_len` bytes, and a
+/// non-NULL `additional_input` for reads of `additional_input_len` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_hash_drbg_sha512_generate(
     handle: *mut OxiHashDrbgSha512,
@@ -1498,11 +1488,12 @@ impl TypedDrbg for OxiCtrDrbgAes128 {
 /// Allocate a new, uninstantiated CTR_DRBG-AES-128 handle. Caller
 /// must subsequently call
 /// [`oxi_ctr_drbg_aes128_instantiate_from_module`] before generate /
-/// reseed becomes operational.
+/// reseed becomes operational. See [`oxi_hmac_drbg_sha256_new`] for the
+/// full contract.
 ///
 /// # Safety
 ///
-/// `out_handle` must be a valid pointer to a writable
+/// `out_handle` must be NULL or a valid pointer to a writable
 /// `*mut OxiCtrDrbgAes128`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ctr_drbg_aes128_new(out_handle: *mut *mut OxiCtrDrbgAes128) -> c_int {
@@ -1614,10 +1605,9 @@ pub unsafe extern "C" fn oxi_ctr_drbg_aes128_reseed_from_module(
 /// # Safety
 ///
 /// `handle` must be NULL or a live handle from
-/// [`oxi_ctr_drbg_aes128_new`], not in use by another call. `out` must
-/// point to ≥ `out_len` writable bytes. `additional_input` must point
-/// to ≥ `additional_input_len` readable bytes when
-/// `additional_input_len > 0`.
+/// [`oxi_ctr_drbg_aes128_new`], not in use by another call. A
+/// non-NULL `out` must be valid for writes of `out_len` bytes, and a
+/// non-NULL `additional_input` for reads of `additional_input_len` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ctr_drbg_aes128_generate_df(
     handle: *mut OxiCtrDrbgAes128,
@@ -1672,7 +1662,7 @@ impl TypedDrbg for OxiCtrDrbgAes192 {
 ///
 /// # Safety
 ///
-/// `out_handle` must be a valid pointer to a writable
+/// `out_handle` must be NULL or a valid pointer to a writable
 /// `*mut OxiCtrDrbgAes192`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ctr_drbg_aes192_new(out_handle: *mut *mut OxiCtrDrbgAes192) -> c_int {
@@ -1774,10 +1764,9 @@ pub unsafe extern "C" fn oxi_ctr_drbg_aes192_reseed_from_module(
 /// # Safety
 ///
 /// `handle` must be NULL or a live handle from
-/// [`oxi_ctr_drbg_aes192_new`], not in use by another call. `out` must
-/// point to ≥ `out_len` writable bytes. `additional_input` must point
-/// to ≥ `additional_input_len` readable bytes when
-/// `additional_input_len > 0`.
+/// [`oxi_ctr_drbg_aes192_new`], not in use by another call. A
+/// non-NULL `out` must be valid for writes of `out_len` bytes, and a
+/// non-NULL `additional_input` for reads of `additional_input_len` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ctr_drbg_aes192_generate_df(
     handle: *mut OxiCtrDrbgAes192,
@@ -1827,11 +1816,12 @@ impl TypedDrbg for OxiCtrDrbgAes256 {
 /// `OxiDrbg` handle for the same DRBG. This function is removed at ABI 5,
 /// the next ABI number.
 ///
-/// Allocate a new, uninstantiated CTR_DRBG-AES-256 handle.
+/// Allocate a new, uninstantiated CTR_DRBG-AES-256 handle. See
+/// [`oxi_hmac_drbg_sha256_new`] for the full contract.
 ///
 /// # Safety
 ///
-/// `out_handle` must be a valid pointer to a writable
+/// `out_handle` must be NULL or a valid pointer to a writable
 /// `*mut OxiCtrDrbgAes256`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ctr_drbg_aes256_new(out_handle: *mut *mut OxiCtrDrbgAes256) -> c_int {
@@ -1933,10 +1923,9 @@ pub unsafe extern "C" fn oxi_ctr_drbg_aes256_reseed_from_module(
 /// # Safety
 ///
 /// `handle` must be NULL or a live handle from
-/// [`oxi_ctr_drbg_aes256_new`], not in use by another call. `out` must
-/// point to ≥ `out_len` writable bytes. `additional_input` must point
-/// to ≥ `additional_input_len` readable bytes when
-/// `additional_input_len > 0`.
+/// [`oxi_ctr_drbg_aes256_new`], not in use by another call. A
+/// non-NULL `out` must be valid for writes of `out_len` bytes, and a
+/// non-NULL `additional_input` for reads of `additional_input_len` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ctr_drbg_aes256_generate_df(
     handle: *mut OxiCtrDrbgAes256,

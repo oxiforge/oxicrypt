@@ -127,8 +127,8 @@
 //! - **Per-signature nonce `k`** — CSP. Drawn fresh for every signature by
 //!   the FIPS 186-5 §A.3.2 rejection sampler. Reuse under the same key
 //!   reveals `d`.
-//! - **Public key `Q`** — public. `verify` and the ECDH services run full
-//!   validation on it.
+//! - **Public key `Q`** — public security parameter (PSP). `verify` and the
+//!   ECDH services run full validation on it.
 //! - **Signature `(r, s)`** — public output.
 //!
 //! The field, scalar and point types and the arrays their routines work in
@@ -141,7 +141,10 @@
 //! # Side-channel posture
 //!
 //! The source of the arithmetic on secret scalars has no branch or index
-//! on a secret after the range check of the scalar's encoding. Every mask
+//! on a secret after the check that the scalar is in `[1, n − 1]`, but in two
+//! places: the conversion to affine form tests the product for the identity,
+//! which no scalar in `[1, n − 1]` gives, and signing tests `r` and `s` for
+//! zero (FIPS 186-5 §6.4.1). Every mask
 //! goes through `black_box`, which keeps the compiler from making a branch
 //! or an index of it as a best effort, so the compiled code is unproven.
 //! `tools/ct-validation`
@@ -320,7 +323,7 @@ implements_none_of! {
         "std::fmt::Display" "std::ops::Deref" "AsRef<[u8]>" "Into<[u8; 48]>";
 }
 
-/// Power-up KATs exported by this crate.
+/// The power-up KATs of ECDSA. Those of ECDH are [`ecdh::KATS`].
 pub const KATS: &[KatEntry] = &[
     KatEntry {
         name: "ECDSA-P256 KAT (sign+verify round-trip, FIPS 186-5)",

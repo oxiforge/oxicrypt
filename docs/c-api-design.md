@@ -34,12 +34,14 @@ inside the boundary. Security Policy §1 states the boundary membership;
 1. **Flat C ABI.** No C++ name mangling, no templates, no exceptions.
    Every function is `extern "C"` with `#[no_mangle]`.
 
-2. **Opaque handles.** Hash, HMAC and SHAKE states, AES keys, ECDSA and
-   RSA private keys, and DRBG state are exposed as opaque pointers. The caller never sees the struct
-   layout. This lets the Rust side evolve internals without breaking ABI.
+2. **Opaque handles.** Hash, HMAC and SHAKE states, AES keys, ECDH, ECDSA
+   and RSA private keys, and DRBG state are exposed as opaque pointers. The
+   caller never sees the struct layout. This lets the Rust side evolve
+   internals without breaking ABI.
 
 3. **Explicit ownership.** Every function that returns a handle has a
-   corresponding `_free`. The caller owns the handle and must free it.
+   corresponding `_free`. The caller owns the handle and must free it,
+   except an ECDH key handle that a shared-secret call has consumed.
 
 4. **Error codes, not exceptions.** A service function returns its status
    as an `int` holding an `OxiResult` discriminant, `0` for success. The
@@ -50,7 +52,9 @@ inside the boundary. Security Policy §1 states the boundary membership;
    `oxi_integrity_status` the integrity test's status indicator. The
    `_free` functions return nothing, and `lama_manifest` returns a string. On error, output
    parameters are untouched, except where a function's comment states
-   that it zeroes an output it had already written.
+   that it zeroes an output it had already written. The ECDH shared-secret
+   functions also set the caller's key pointer to NULL on an error, once
+   they have accepted the handle.
 
 5. **No global state leaks.** Module initialization is explicit.
    The caller controls when KATs run.
@@ -563,7 +567,7 @@ const char *lama_manifest(void);
 | Pattern | Meaning |
 |---------|---------|
 | `oxi_` | All public symbols are prefixed to avoid collisions. |
-| `_new`, `_new_rbg`, `_key_new`, `_private_key_new_generate` | Allocates a handle and returns it through a double pointer. |
+| `_new`, `_new_rbg`, `_key_new`, `_private_key_new_generate`, `_private_key_new_generate_rbg` | Allocates a handle and returns it through a double pointer. |
 | `_free` | Deallocates a handle. Safe to call with NULL. |
 | Output-last | Output parameters come after the input parameters; a variable-length output is followed by its length or capacity. |
 | `_verify` | Returns `Ok = 0` for a valid signature or MAC and `TagMismatch = 22` for one that does not verify. A malformed public key or signature returns 22 too, except from an ECDSA or RSA function, which returns `InvalidInput = 5` for an invalid key, an `r` or `s` out of range or an RSA signature not below the modulus; an HMAC or CMAC function returns the code of its refusal for a call it does not accept. `oxi_lms_verify_any` returns `InvalidInput = 5` for an input that names no parameter pair. |

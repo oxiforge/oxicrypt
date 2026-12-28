@@ -119,8 +119,8 @@ sets of rules:
   algorithm, mode and revision that the harness registers; every named
   implementation is of an operation that the row's algorithm reaches; and a row with the setting on
   names an implementation of each operation that every test group of its algorithm reaches. A row
-  that names fewer than its algorithm can reach passes when the rest depends on the hash function,
-  the parameter set or the direction.
+  that names fewer than its algorithm can reach passes when the rest depends on the test type, the
+  hash function, the parameter set or the direction.
 - **To the record as a whole, in a test marked ignored, because the record holds no such runs**: every
   row states its setting; every vector set the harness registers, XMSS aside, has a passing run
   under each setting; and each operation that only some test groups reach is named by a passing run

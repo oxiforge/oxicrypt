@@ -15,15 +15,16 @@ use oxicrypt_module::{Error, Rbg, Service};
 // ── RSA-3072 ──────────────────────────────────────────────────────
 
 /// Generate an RSA-3072 key pair from `drbg`, a random bit generator
-/// implementing [`Rbg`]. Returns the key handle.
+/// implementing [`Rbg`]. Returns the key handle. `e` must be an odd prime
+/// in `[65537, 2^64)`.
 ///
 /// This is a convenience entry point; prefer
 /// [`crate::rsa3072::RsaPrivateKey3072::generate`] directly.
 ///
 /// # Errors
 ///
-/// Returns [`Error::NotOperational`], [`Error::RbgTooWeak`] (before
-/// any draw, when `drbg` reports less than
+/// Returns [`Error::NotOperational`], [`Error::AlgorithmRestricted`],
+/// [`Error::RbgTooWeak`] (before any draw, when `drbg` reports less than
 /// [`crate::RSA_3072_RBG_STRENGTH_BITS`]), [`Error::Rbg`],
 /// [`Error::InvalidInput`], or [`Error::ConditionalTestFailed`] with the
 /// reason `RSA pairwise consistency` when the pairwise consistency test
@@ -91,12 +92,12 @@ pub fn oaep_encrypt_3072<R: Rbg>(
 // ── RSA-4096 ──────────────────────────────────────────────────────
 
 /// Generate an RSA-4096 key pair from `drbg`, a random bit generator
-/// implementing [`Rbg`].
+/// implementing [`Rbg`]. `e` must be an odd prime in `[65537, 2^64)`.
 ///
 /// # Errors
 ///
-/// Returns [`Error::NotOperational`], [`Error::RbgTooWeak`] (before
-/// any draw, when `drbg` reports less than
+/// Returns [`Error::NotOperational`], [`Error::AlgorithmRestricted`],
+/// [`Error::RbgTooWeak`] (before any draw, when `drbg` reports less than
 /// [`crate::RSA_4096_RBG_STRENGTH_BITS`]), [`Error::Rbg`],
 /// [`Error::InvalidInput`], or [`Error::ConditionalTestFailed`] with the
 /// reason `RSA pairwise consistency` when the pairwise consistency test

@@ -7,9 +7,10 @@
 //! `sLen = hLen = 32`, a typical length per RFC 8017 §9.1. No other
 //! salt length is supported.
 //!
-//! PSS signing uses this module, and so does the verification of the
-//! power-up self-test. The verification services decode for their three
-//! hashes themselves, each with a salt of the hash's length.
+//! PSS signing uses this module, and so does the verification of
+//! [`crate::self_test`]. [`crate::oaep`] uses its MGF1. The verification
+//! services decode for their three hashes themselves, each with a salt of
+//! the hash's length.
 //!
 //! # emBits / emLen
 //!
@@ -303,7 +304,9 @@ pub fn emsa_pss_encode_n(
 ///
 /// No service calls it: the tests of [`emsa_pss_encode_n`] do.
 ///
-/// `em_bits` is `modBits − 1`. `em.len()` must equal `ceil(em_bits / 8)`.
+/// Returns `Ok(true)` when `em` encodes `m_hash`, and `Ok(false)` when it
+/// does not, when `em.len()` is not `ceil(em_bits / 8)`, or when it is not
+/// from 66 to 512. `em_bits` is `modBits − 1`.
 ///
 /// # Errors
 ///

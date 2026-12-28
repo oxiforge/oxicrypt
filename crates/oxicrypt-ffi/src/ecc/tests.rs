@@ -161,9 +161,9 @@ fn curves() -> [Curve; 2] {
     ]
 }
 
-/// Under Miri, which cannot run the entropy source's counter reads, replaces
-/// the seed path's draw: each draw gives another byte pattern. Nothing
-/// otherwise.
+/// Under Miri with the `fault-injection` feature, replaces the seed path's
+/// draw, whose counter reads Miri cannot run: each draw gives another byte
+/// pattern. Nothing otherwise.
 pub(super) fn replace_the_seed_draw() {
     #[cfg(all(miri, feature = "fault-injection"))]
     oxicrypt_drbg::seam::set_get_entropy(|out| {
@@ -336,9 +336,9 @@ pub(super) fn verify_codes() {
         ];
         assert_eq!(cases.len(), 12);
         for (what, key, msg, sig, code) in &cases {
-            // Under Miri the refusals of a changed key, and of P-256 one failed
-            // signature and the empty message below, for the cost of each
-            // validation and verification of the unchanged key.
+            // Under Miri, where validating and verifying with the unchanged
+            // key is slow, only the refusals of a changed key and, for P-256,
+            // one failed signature and the empty message below.
             let changed_key = matches!(*what, "off-curve key" | "wrong first byte");
             let computed = (c.name, *what) == ("P-256", "changed message");
             if cfg!(miri) && !changed_key && !computed {
@@ -404,7 +404,7 @@ fn verify_codes_under_cnsa1() {
     assert_eq!(p256.call(&p256.key, MESSAGE, &p256.sig), RESTRICTED);
     let p384 = p384(&mut drbg());
     assert_eq!(p384.call(&p384.key, MESSAGE, &p384.sig), OK);
-    // One verification under Miri, for the cost of each.
+    // One verification under Miri, where each is slow.
     if cfg!(miri) {
         return;
     }
@@ -502,7 +502,6 @@ pub(super) fn deprecated_functions_refuse() {
         ("Cnsa2", AlgorithmProfile::Cnsa2),
         ("Migration", AlgorithmProfile::Migration),
     ];
-    // Each process asserts its six refusals, so the four assert 24.
     let test = "ecc::deprecated_functions_refuse";
     let Some(case) = case_in_own_process(test, &profiles.map(|(name, _)| name)) else {
         return;

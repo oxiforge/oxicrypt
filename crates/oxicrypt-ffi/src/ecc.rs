@@ -20,14 +20,15 @@
 //! [`OxiKeyHeader`], as an AES key handle does, with a kind per curve and a
 //! magic of its own. Every function reads the header before it forms a
 //! reference of the handle's type. A handle of another type that starts with
-//! that header, which is every AES key, hash, HMAC and SHAKE handle, is
-//! refused and left alone.
+//! that header, which is every AES key, hash, HMAC and SHAKE handle and the
+//! ECDH key of the other curve, is refused and left alone.
 //!
-//! The Rust constructor returns the key, which is copied once into the
-//! allocation and wiped where it was. The shared-secret call moves it once
-//! out of the allocation into the Rust service, which wipes it. A handle is
-//! released only through [`wipe_and_free`], which zeroizes every byte of the
-//! allocation.
+//! The Rust constructor returns the key, which is copied into the allocation
+//! and wiped where it was. The shared-secret call moves it out of the
+//! allocation into the Rust service, which wipes it there. Whether either
+//! leaves another copy on the stack is unproven: no test here reads the
+//! stack. A handle is released only through [`wipe_and_free`], which
+//! zeroizes every byte of the allocation.
 //!
 //! # Check order
 //!
@@ -695,15 +696,16 @@ mod ecdh_tests;
 #[cfg(test)]
 mod tests;
 
-/// The answers of the two verification functions in an operational module.
+/// The answers of `oxi_ecdsa_p256_verify` and `oxi_ecdsa_p384_verify` in an
+/// operational module.
 #[cfg(test)]
 #[test]
 fn verify_codes() {
     tests::verify_codes();
 }
 
-/// The six retired functions refuse every call that passes their pointer and
-/// state checks, under each profile.
+/// The six retired ECDH and ECDSA functions of `lib.rs` refuse every call
+/// that passes their pointer and state checks, under each profile.
 #[cfg(test)]
 #[test]
 fn deprecated_functions_refuse() {

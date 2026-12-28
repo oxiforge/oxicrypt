@@ -49,8 +49,9 @@ use crate::stats::VerdictReport;
 /// The fixed scalar of the ECDSA and ECDH targets: 64 bits, big-endian in
 /// `N` bytes, with every bit above them 0.
 ///
-/// A random scalar has one leading zero bit on average, so this one shows
-/// work that differs with their number.
+/// A random scalar has one leading zero bit on average, or nine in the ECDH
+/// targets, which clear its first byte, so this one shows work that differs
+/// with their number.
 pub(crate) const fn short_scalar<const N: usize>() -> [u8; N] {
     let low = 0x9d3c_71e8_a5f2_460b_u64.to_be_bytes();
     let mut scalar = [0; N];

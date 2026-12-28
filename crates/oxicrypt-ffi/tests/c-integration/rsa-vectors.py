@@ -4,10 +4,10 @@
 Usage: rsa-vectors.py <repository>/vendor/nist > rsa_vectors.h
 
 One row for each RSA verification function: the first case of the function's
-vendored ACVP file whose signature NIST gives as valid. No value is typed in.
+vendored ACVP file whose signature NIST gives as valid.
 
-Exits 1 if a file has no such case, or a group of another scheme, size, hash
-or salt length than its function's.
+Exits 1 if a file has no such case, or if a group up to that case has another
+scheme, size, hash or salt length than its function's.
 """
 import json
 import sys

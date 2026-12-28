@@ -679,8 +679,8 @@ The DER functions run outside the module and call no C function.
 
 | Function | Description |
 |----------|-------------|
-| `generate_keypair_p256(rbg)`, `generate_keypair_p384(rbg)` | The private key of one key agreement, in a type that gives no access to its bytes, and the public key for the peer |
-| `compute_shared_secret_p256(key, peer_public_key)`, `compute_shared_secret_p384(key, peer_public_key)` | SP 800-56A Rev. 3 §5.7.1.2: the shared secret `Z`, in a type that is zeroized on drop; takes the key by value and destroys it |
+| `generate_keypair_p256(rbg)`, `generate_keypair_p384(rbg)` | The private key of one key agreement, `EcdhP256PrivateKey` or `EcdhP384PrivateKey`, which gives no access to its bytes, and the public key for the peer |
+| `compute_shared_secret_p256(key, peer_public_key)`, `compute_shared_secret_p384(key, peer_public_key)` | SP 800-56A Rev. 3 §5.7.1.2: the shared secret `Z` as `SharedSecretP256` or `SharedSecretP384`, read with `as_bytes()` and zeroized on drop; takes the key by value and destroys it |
 
 In the `oxicrypt` crate, `Module::ecdh_p256_generate(drbg)` and
 `Module::ecdh_p384_generate(drbg)` return an `EcdhP256PrivateKey` or
@@ -978,7 +978,9 @@ shared secret are all 384-byte big-endian values.
 where `y = g^x mod p`. `compute_shared_secret_3072` computes
 `Z = y_B^{x_A} mod p` (the caller's private key `x`, the peer's public
 key `y`); the returned `Z` is raw and must be fed into an SP 800-56Cr2
-extractor / KDF before use as keying material. `drbg` is an
+extractor / KDF before use as keying material. HKDF takes all 384 bytes.
+TLS 1.2 takes, as its pre-master secret, `Z` without its leading zero
+bytes, which the caller strips (RFC 5246 §8.1.2). `drbg` is an
 `oxicrypt_drbg::hmac::HmacDrbgSha256`.
 
 ### Constant

@@ -1,6 +1,6 @@
 //! The ECDSA signatures of RFC 6979 A.2.5 (P-256 with SHA-256) and A.2.6
-//! (P-384 with SHA-384), as hexadecimal text. The DER of each is written
-//! out beside it, and is what `openssl asn1parse` reads back as `r` and `s`.
+//! (P-384 with SHA-384), as hexadecimal text. The bytes that frame `r` and
+//! `s` in the DER encoding of each are written out beside them.
 
 /// The key and the signatures of one curve.
 pub(crate) struct Vectors {

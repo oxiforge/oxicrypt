@@ -636,7 +636,7 @@ pub fn rsa_sigver_capability() -> JsonValue {
 ///   mandates MGF; FIPS 186-5 §5.4.1 permits MGF1, SHAKE128 or SHAKE256)
 ///   and is "only valid for PSS". ACVP advertises it as a per-modulo
 ///   property field alongside `modulo` + `hashPair` (per the §7.7.3
-///   example registration on page 33). Valid values are "any subset of"
+///   example registration). Valid values are "any subset of"
 ///   `{"mgf1", "shake-128", "shake-256"}` per Table 11; only
 ///   `"mgf1"` is advertised.
 ///
@@ -692,14 +692,14 @@ pub fn rsa_siggen_capability() -> JsonValue {
 /// Build one RSA sigGen sigType capability entry.
 ///
 /// Same sigType-conditional shape as `rsa_sigver_sigtype` — sigGen
-/// Table 8 (page 22) mirrors sigVer Table 11 (page 31) per
+/// Table 8 mirrors sigVer Table 11 per
 /// `draft-celi-acvp-rsa §7.6.2` / `§7.7.3`:
 /// - `saltLen` PSS-only (Table 8 NOTE: "SHALL only be present if the
 ///   'sigType' is 'pss'")
 /// - `maskFunction` PSS-only, valid values `{"mgf1", "shake-128",
 ///   "shake-256"}`; only `"mgf1"` is advertised
 /// - Per-modulo properties carry the maskFunction sibling field, not
-///   the sigType-level entry (per the §7.6.2 example on page 24).
+///   the sigType-level entry (per the §7.6.2 example).
 fn rsa_siggen_sigtype(sig_type: &str) -> JsonValue {
     let is_pss = sig_type == "pss";
     let hash_pair = if is_pss {
@@ -732,7 +732,7 @@ fn rsa_siggen_sigtype(sig_type: &str) -> JsonValue {
 /// Build an ACVP registration block for RSA / keyGen / FIPS186-5.
 ///
 /// Shape per `draft-celi-acvp-rsa §7.5.1` Table 6 and the §7.5
-/// example registration (page 17):
+/// example registration:
 ///
 /// - **`randPQ`** is a per-capability required field. Only
 ///   `"probable"` (FIPS 186-5 §A.1.3 / §B.3.1) is advertised, because a
@@ -1784,10 +1784,9 @@ pub fn lms_sigver_capability(caps_filter: Option<&str>) -> JsonValue {
 
 /// Message lengths (bits) declared for the `SP800-208` LMS revision.
 ///
-/// 16, 128 and 1024 bytes: byte-aligned, spanning two orders of
-/// magnitude. Against the block or rate sizes of the grid's families
-/// (SHA-256 64 B, SHAKE256 136 B), 16 B is sub-block
-/// for both, 1024 B multi-block for both, and 128 B multi-block for
+/// 16, 128 and 1024 bytes, each byte-aligned. Against the block or rate
+/// sizes of the grid's families (SHA-256 64 B, SHAKE256 136 B), 16 B is
+/// sub-block for both, 1024 B multi-block for both, and 128 B multi-block for
 /// SHA-256 and sub-rate for SHAKE256.
 const LMS_SP800_208_MESSAGE_LENGTHS: &[i64] = &[128, 1024, 8192];
 

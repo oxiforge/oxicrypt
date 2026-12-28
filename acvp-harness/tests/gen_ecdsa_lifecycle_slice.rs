@@ -49,8 +49,9 @@ const MESSAGES: [&[u8]; 5] = [
 fn generate_ecdsa_lifecycle_slices() {
     ensure_initialized().expect("FIPS init");
 
-    // Generate five deterministic P-256 private keys and nonces
-    // using a DRBG so they are valid scalars in [1, n-1].
+    // Five private keys and their nonces are raw output of a DRBG with a
+    // fixed seed. `derive_public_key` and `sign_with_k` refuse one outside
+    // [1, n-1].
     let mut drbg = oxicrypt_drbg::HmacDrbgSha256::default();
     drbg.instantiate(
         b"oxicrypt-ecdsa-lifecycle-gen-entropy-v1",

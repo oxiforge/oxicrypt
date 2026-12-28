@@ -122,8 +122,8 @@ const MAX_DIGEST: usize = 64;
 /// Opaque hash handle: one of the ten SHA-2 and SHA-3 digests, fixed by the
 /// constructor, over a message taken in parts. Built by an `oxi_sha*_new`
 /// function, released by [`oxi_hash_free`], and refused with
-/// `InvalidInput = 5` by the functions of the HMAC, SHAKE and AES key
-/// handles. No other function checks for it.
+/// `InvalidInput = 5` by the functions of the HMAC, SHAKE, AES key and ECDH
+/// key handles. No other function checks for it.
 ///
 /// Several threads may call [`oxi_hash_update`] and [`oxi_hash_finalize`]
 /// with the same handle: one call at a time holds it, and a call that finds
@@ -140,8 +140,8 @@ pub struct OxiHash {
 /// Opaque HMAC handle: one of seven HMAC functions, fixed by the constructor,
 /// keyed, over a message taken in parts. Built by an `oxi_hmac_sha*_new`
 /// function, released by [`oxi_hmac_free`], and refused with
-/// `InvalidInput = 5` by the functions of the hash, SHAKE and AES key
-/// handles. No other function checks for it.
+/// `InvalidInput = 5` by the functions of the hash, SHAKE, AES key and ECDH
+/// key handles. No other function checks for it.
 ///
 /// Threads and `fork` are as for [`OxiHash`].
 pub struct OxiHmac {
@@ -152,7 +152,8 @@ pub struct OxiHmac {
 /// a message taken in parts, whose output is read in parts. Built by
 /// [`oxi_shake128_new`] or [`oxi_shake256_new`], released by
 /// [`oxi_shake_free`], and refused with `InvalidInput = 5` by the functions
-/// of the hash, HMAC and AES key handles. No other function checks for it.
+/// of the hash, HMAC, AES key and ECDH key handles. No other function checks
+/// for it.
 ///
 /// Threads and `fork` are as for [`OxiHash`].
 pub struct OxiShake {
@@ -582,7 +583,8 @@ fn received_spans(h: *const OxiHmac, mac: *const u8, mac_len: usize) -> [Result<
 ///
 /// # Safety
 ///
-/// `h` must be NULL, a live handle of this file or a live AES key handle.
+/// `h` must be NULL or a live handle that starts with an [`OxiKeyHeader`]:
+/// one of this file, an AES key handle or an ECDH key handle.
 unsafe fn handle_of<'a, F: Family>(h: *const F::Handle) -> Result<&'a Handle<F>, R> {
     if h.is_null() {
         return Err(R::NullPointer);
@@ -600,8 +602,8 @@ unsafe fn handle_of<'a, F: Family>(h: *const F::Handle) -> Result<&'a Handle<F>,
     Ok(unsafe { &*h.cast::<Handle<F>>() })
 }
 
-/// Step 2 of the check order for a function that calls a form whose proof is
-/// the token.
+/// Step 2 of the check order. Returns the [`SelfTestStarted`] that the
+/// in-place finalize functions of the hash and HMAC crates take.
 fn operational() -> Result<SelfTestStarted, R> {
     require_operational().map_err(R::from)?;
     require_self_test_started_token().map_err(R::from)
@@ -2513,8 +2515,8 @@ pub unsafe extern "C" fn oxi_hash_finalize(h: *mut OxiHash, out: *mut u8, out_ca
     code(unsafe { finalize::<Digest>(h, out, out_cap) })
 }
 
-/// Free a hash handle. NULL is a no-op, and an HMAC, SHAKE or AES key handle
-/// is not freed and stays live. No other type is checked for.
+/// Free a hash handle. NULL is a no-op, and an HMAC, SHAKE, AES key or ECDH
+/// key handle is not freed and stays live. No other type is checked for.
 ///
 /// Works in every module state. The hash state is zeroized, then every byte
 /// of the handle, before its memory is released. Freeing a handle another
@@ -2969,8 +2971,8 @@ pub unsafe extern "C" fn oxi_hmac_verify(h: *mut OxiHmac, mac: *const u8, mac_le
     code(unsafe { verify(h, mac, mac_len) })
 }
 
-/// Free an HMAC handle. NULL is a no-op, and a hash, SHAKE or AES key handle
-/// is not freed and stays live. No other type is checked for.
+/// Free an HMAC handle. NULL is a no-op, and a hash, SHAKE, AES key or ECDH
+/// key handle is not freed and stays live. No other type is checked for.
 ///
 /// Works in every module state. The keyed state is zeroized, then every byte
 /// of the handle, before its memory is released. Freeing a handle another
@@ -3137,8 +3139,8 @@ pub unsafe extern "C" fn oxi_shake_squeeze(
     code(unsafe { squeeze(h, out, out_len) })
 }
 
-/// Free a SHAKE handle. NULL is a no-op, and a hash, HMAC or AES key handle
-/// is not freed and stays live. No other type is checked for.
+/// Free a SHAKE handle. NULL is a no-op, and a hash, HMAC, AES key or ECDH
+/// key handle is not freed and stays live. No other type is checked for.
 ///
 /// Works in every module state. The sponge state is zeroized, then every
 /// byte of the handle, before its memory is released. Freeing a handle

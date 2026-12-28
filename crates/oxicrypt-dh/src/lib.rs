@@ -20,25 +20,30 @@
 //! ```
 //!
 //! where `x_A` is the caller's private key, `y_B` is the peer's
-//! public key, and `Z` is the raw shared secret (384 bytes).
-//! The shared secret `Z` is raw; callers that need an approved
-//! key-derivation step must feed `Z` into an SP 800-56Cr2
-//! extractor — this crate does not bundle a KDF.
+//! public key, and `Z` is the raw shared secret: 384 bytes,
+//! big-endian, with any leading zero bytes. Protect `Z` as a secret
+//! key, but do not use it directly as one: derive keys from it with a
+//! key-derivation method that SP 800-56C Rev. 2 approves. This crate
+//! does not bundle one. HKDF takes all 384 bytes. TLS 1.2 takes, as its
+//! pre-master secret, `Z` without its leading zero bytes, which the
+//! caller strips (RFC 5246 §8.1.2).
 //!
 //! # Public-key validation
 //!
 //! Peer public keys are validated per SP 800-56Ar3 §5.6.2.3.2
-//! (partial public-key validation, sufficient for safe-prime groups
-//! with cofactor `h = 2`):
+//! (partial public-key validation), which that section allows only for
+//! an ephemeral key of an approved safe-prime group. The caller of a
+//! static peer key must first validate it in full (§5.6.2.3.1): this
+//! crate does not. The check is:
 //!
 //! - `2 ≤ y ≤ p − 2`
 //!
 //! For safe-prime groups the cofactor is 2, so the only possible
 //! small-subgroup element is `p − 1` (order 2), which the range
-//! check excludes. No separate `y^q` check is needed (SP 800-56Ar3
-//! §5.5.2). A peer key that fails the range check causes the
-//! function to return an error *without* performing the private
-//! exponentiation.
+//! check excludes. SP 800-56Ar3 §5.6.2.2.2 does not require the `y^q`
+//! check of full validation for an ephemeral key of such a group. A
+//! peer key that fails the range check causes the function to return
+//! an error *without* performing the private exponentiation.
 //!
 //! # Key-pair generation
 //!
@@ -65,8 +70,8 @@
 //!   range and used for the modular exponentiation, then not
 //!   retained beyond the call.
 //! - **Shared secret `Z`** (`[u8; 384]`) — CSP. Returned raw;
-//!   the caller is responsible for feeding it into an SP 800-56Cr2
-//!   extractor before use as keying material.
+//!   the caller is responsible for deriving keys from it, as the
+//!   section on the key agreement primitive says.
 //! - **Peer public key `y`** — public. Subject to partial validation
 //!   (SP 800-56Ar3 §5.6.2.3.2).
 //!
@@ -175,14 +180,15 @@ const GROUP15_Q_BYTES: [u8; 384] = [
     0x25, 0xc1, 0x68, 0x90, 0x54, 0x9d, 0x69, 0x65, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
 ];
 
-/// The value `1` as a `U3072` (used for the shared-secret != 1 check).
+/// The value `1`, 384 bytes big-endian.
 const ONE_BYTES: [u8; 384] = {
     let mut b = [0u8; 384];
     b[383] = 1;
     b
 };
 
-/// The value `2` as a `U3072` (lower bound for public-key validation).
+/// The value `2`, 384 bytes big-endian: the lower bound of a public key
+/// and the generator `g`.
 const TWO_BYTES: [u8; 384] = {
     let mut b = [0u8; 384];
     b[383] = 2;
@@ -202,8 +208,8 @@ const KEYGEN_MAX_ATTEMPTS: u32 = 128;
 
 /// Build a `MontCtx3072` for the Group 15 prime.
 ///
-/// Returns `None` only if `GROUP15_P` is even or zero, which cannot
-/// happen (caught by tests). Production callers propagate the `None`
+/// Returns `None` only if `GROUP15_P_BYTES` is even or below 2^3071,
+/// which it is not (caught by tests). Production callers propagate the `None`
 /// as an input-validation failure.
 fn group15_mont_ctx() -> Option<MontCtx3072> {
     let p = U3072::from_be_bytes(&GROUP15_P_BYTES);
@@ -213,10 +219,10 @@ fn group15_mont_ctx() -> Option<MontCtx3072> {
 /// SP 800-56Ar3 §5.6.2.3.2 partial public-key validation for safe-prime
 /// FFC groups (cofactor `h = 2`).
 ///
-/// Returns `true` when `2 ≤ y ≤ p − 2`. For safe-prime groups this is
-/// sufficient because the only small-subgroup element in `[2, p − 2]`
-/// would need order dividing `h = 2`, and the sole order-2 element
-/// `p − 1` is excluded by the upper bound.
+/// Returns `true` when `2 ≤ y ≤ p − 2`. The upper bound excludes
+/// `p − 1`, the only element of order 2. That `y` is in the subgroup of
+/// order `q` is not checked, so this is enough only for an ephemeral key
+/// (§5.6.2.2.2).
 fn validate_public_key(y: &U3072) -> bool {
     let two = U3072::from_be_bytes(&TWO_BYTES);
     let p = U3072::from_be_bytes(&GROUP15_P_BYTES);
@@ -245,7 +251,7 @@ fn validate_public_key(y: &U3072) -> bool {
 /// Returns [`Error::InvalidInput`] when:
 /// - `x` is not in `[1, q − 1]`
 /// - `y` fails SP 800-56Ar3 §5.6.2.3.2 partial public-key validation
-/// - `Z == 1` (SP 800-56Ar3 §5.7.1.1 error condition)
+/// - `Z ≤ 1` (SP 800-56Ar3 §5.7.1.1 step 2)
 ///
 /// This function skips the operational and profile gates so it can be
 /// called from the power-up KAT runner, and returns
@@ -293,7 +299,8 @@ fn compute_shared_secret_3072_internal_unguarded(
     let ctx = group15_mont_ctx()?;
     let z = ctx.pow_secret(&y, &x);
 
-    // SP 800-56Ar3 §5.7.1.1: if Z == 1, output error.
+    // SP 800-56Ar3 §5.7.1.1 step 2 refuses z ≤ 1 and z = p − 1. The
+    // second cannot occur for x < q and y ≤ p − 2.
     if z.ct_eq(&one) == 1 || z.is_zero() == 1 {
         return None;
     }
@@ -390,7 +397,14 @@ fn generate_keypair_3072_internal_unguarded<R: Rbg>(
 // Public, gated entry points
 // ------------------------------------------------------------------
 
-/// Compute the DH-3072 shared secret `Z = y_B ^ x_A mod p`.
+/// Compute the DH-3072 shared secret `Z = y_B ^ x_A mod p`: 384 bytes,
+/// big-endian, with any leading zero bytes.
+///
+/// Protect `Z` as a secret key, but do not use it directly as one: derive
+/// keys from it with a key-derivation method that SP 800-56C Rev. 2
+/// approves. HKDF takes all 384 bytes. TLS 1.2 takes, as its pre-master
+/// secret, `Z` without its leading zero bytes, which the caller strips
+/// (RFC 5246 §8.1.2).
 ///
 /// # Errors
 ///
@@ -670,8 +684,8 @@ mod tests {
     #[test]
     fn tampered_peer_key_changes_shared_secret() {
         start_module();
-        // Flipping a low-order bit of this fixture leaves y inside
-        // [2, p - 2], so validation accepts it and Z changes.
+        // Flipping bit 1464 of this fixture leaves y inside [2, p - 2],
+        // so validation accepts it and Z changes.
         // The result should be a valid but different shared secret.
         let mut tampered = KAT_Y_B;
         tampered[200] ^= 0x01;

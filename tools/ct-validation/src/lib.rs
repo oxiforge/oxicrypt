@@ -88,7 +88,7 @@
 //! side channels explicitly; this harness only raises confidence in
 //! the claims we *do* make.
 //!
-//! ## Targets and current verdicts
+//! ## Targets
 //!
 //! The twenty primitives wired into [`targets`] are the targets listed
 //! below, on the RSA, P-256, P-384 and Ed25519 private-key sides, the
@@ -195,7 +195,8 @@
 //!
 //! The fixed scalar of the six ECDSA and ECDH targets has 64 bits, and so
 //! 192 leading zero bits on P-256 and 320 on P-384, where a random one has
-//! one on average. A path that depends on their number is then a difference
+//! one on average, or nine in the two ECDH targets, which clear its first
+//! byte. A path that depends on their number is then a difference
 //! between the classes. The masks of the selections go through
 //! `core::hint::black_box` in `select_mask` of `oxicrypt-ecdsa`, which is
 //! best effort. A compiler that turns a selection into a choice between two

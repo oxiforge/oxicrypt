@@ -60,7 +60,8 @@ const fn not_moved(
 }
 
 // The families whose comparisons are not moved, as §12.3 of the Security
-// Policy names them, each with the document that moves them.
+// Policy names them, each with the document that moves them, or `None` while
+// there is none.
 const RSA: (&str, Option<&str>) = ("RSA", None);
 const EDDSA: (&str, Option<&str>) = ("EdDSA", None);
 const ML_KEM: (&str, Option<&str>) = ("ML-KEM", None);

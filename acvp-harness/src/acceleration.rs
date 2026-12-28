@@ -211,8 +211,8 @@ pub struct Reach {
     /// The operations that every test group reaches.
     pub always: &'static [&'static str],
     /// The operations that some test groups reach and others do not, by their
-    /// hash function, parameter set or direction. A vector set may hold none
-    /// of the groups that do.
+    /// test type, hash function, parameter set or direction. A vector set may
+    /// hold none of the groups that do.
     pub sometimes: &'static [&'static str],
 }
 
@@ -292,8 +292,9 @@ pub const REACHES: &[Reach] = &[
     some_reach("ECDSA", Some("sigVer")),
     all_reach("EDDSA", Some("keyGen"), &[COMPRESSION]),
     all_reach("EDDSA", Some("sigGen"), &[COMPRESSION]),
-    all_reach("KAS-ECC-SSC", None, &[COMPRESSION]),
-    all_reach("KAS-FFC-SSC", None, &[COMPRESSION]),
+    // An AFT group draws a key pair, and a VAL group supplies the private key.
+    some_reach("KAS-ECC-SSC", None),
+    some_reach("KAS-FFC-SSC", None),
     all_reach("KTS-IFC", None, &[COMPRESSION]),
     all_reach("RSA", Some("keyGen"), &[COMPRESSION]),
     all_reach("RSA", Some("sigGen"), &[COMPRESSION]),

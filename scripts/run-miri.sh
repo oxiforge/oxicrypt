@@ -312,7 +312,8 @@ part_ffi() {
   # - The tests of `hash::fault_tests::` are not selected. They repeat, at
   #   each refusal, the calls `hash::tests::` makes under Miri.
   # - `secret_eq::fault_tests::secret_eq_release_check` is not selected. It
-  #   needs an operational module.
+  #   runs each of its cases in a child process of its own, which the variable
+  #   names, so the one value set here is none of them.
   # - `ecc::` and `rsa::verify_tests::` run in the parts `ecc` and `rsa`.
   # `hash::tests::hmac_key_bounds` runs here with a 65,536-byte key for
   # one of the seven HMACs, for its cost under interpretation.

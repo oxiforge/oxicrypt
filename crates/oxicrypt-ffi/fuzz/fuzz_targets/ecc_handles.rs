@@ -78,9 +78,10 @@ struct Signed {
 }
 
 /// One curve: its functions, the prime and the constant `b` of its equation
-/// `y² = x³ - 3x + b`, the group order, and two signatures. The first is of a
-/// key of RFC 6979 §A.2.5 or §A.2.6 and from the module's own self-test. The
-/// second is of the base point, whose private key is 1, with the nonce 1.
+/// `y² = x³ - 3x + b`, the group order, and two signatures. The first is the
+/// one of the module's own self-test, which for P-256 is of the key of
+/// RFC 6979 §A.2.5. The second is of the base point, whose private key is 1,
+/// with the nonce 1.
 struct Curve {
     name: &'static str,
     generate: GenerateFn,

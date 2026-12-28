@@ -807,6 +807,11 @@ impl Module {
     /// with the PRF of RFC 5246 §5. `session_hash` is the SHA-256 hash of the
     /// handshake messages (RFC 7627 §3).
     ///
+    /// After a finite-field Diffie-Hellman agreement, `pre_master_secret` is
+    /// the shared secret without its leading zero bytes, which the caller
+    /// strips (RFC 5246 §8.1.2). After ECDH it is the whole shared secret
+    /// (RFC 8422 §5.10).
+    ///
     /// Gated on the service `TLS 1.2 KDF (HMAC-SHA-256)`. The errors, in the
     /// order the library checks them:
     ///
@@ -843,6 +848,11 @@ impl Module {
     /// with the PRF of RFC 5246 §5. `session_hash` is the SHA-384 hash of the
     /// handshake messages (RFC 7627 §3).
     ///
+    /// After a finite-field Diffie-Hellman agreement, `pre_master_secret` is
+    /// the shared secret without its leading zero bytes, which the caller
+    /// strips (RFC 5246 §8.1.2). After ECDH it is the whole shared secret
+    /// (RFC 8422 §5.10).
+    ///
     /// Gated on the service `TLS 1.2 KDF (HMAC-SHA-384)`. The errors, in the
     /// order the library checks them:
     ///
@@ -878,6 +888,11 @@ impl Module {
     /// `PRF(pre_master_secret, "extended master secret", session_hash)[0..47]`,
     /// with the PRF of RFC 5246 §5. `session_hash` is the SHA-512 hash of the
     /// handshake messages (RFC 7627 §3).
+    ///
+    /// After a finite-field Diffie-Hellman agreement, `pre_master_secret` is
+    /// the shared secret without its leading zero bytes, which the caller
+    /// strips (RFC 5246 §8.1.2). After ECDH it is the whole shared secret
+    /// (RFC 8422 §5.10).
     ///
     /// Gated on the service `TLS 1.2 KDF (HMAC-SHA-512)`. The errors, in the
     /// order the library checks them:
@@ -2462,8 +2477,8 @@ macro_rules! ml_dsa_wrappers {
 
             #[doc = concat!(
                 "ML-DSA-", $set, " verification (FIPS 204 §5.3). A signature that does ",
-                "not verify, a signature or key that does not decode and a context over ",
-                "255 bytes are all [`Error::SignatureInvalid`]. A profile that does not ",
+                "not verify or does not decode, and a context over 255 bytes, are all ",
+                "[`Error::SignatureInvalid`]. A profile that does not ",
                 "admit the parameter set is [`Error::AlgorithmRestricted`], and a module ",
                 "that is not operational [`Error::NotOperational`]."
             )]
@@ -3682,8 +3697,9 @@ impl core::fmt::Debug for EcdhP384PrivateKey {
 const DER_INTEGER: u8 = 0x02;
 /// The DER tag of a SEQUENCE.
 const DER_SEQUENCE: u8 = 0x30;
-/// The first length byte that is not a length itself: DER uses it only for
-/// a content of 128 bytes or more.
+/// The first length byte that is not a length itself. DER uses 0x81 to 0xFE
+/// for a content of 128 bytes or more, and never this one, the indefinite
+/// form.
 const DER_LONG_FORM: u8 = 0x80;
 
 /// The content of the element of `tag` that `der` starts with, and what

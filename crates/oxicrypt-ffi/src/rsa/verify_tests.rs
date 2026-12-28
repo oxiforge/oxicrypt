@@ -310,8 +310,8 @@ fn verify_codes() {
     for f in &functions {
         let last = f.n.len() - 1;
         let (n, e, sig) = (&f.n, f.e, &f.signature);
-        // Under Miri the refusals, and at 2048 bits the valid signature and
-        // the empty message at NULL, for the cost of a verification.
+        // Under Miri, where a verification is slow, the refusals, and at 2048
+        // bits the valid signature and the empty message at NULL.
         let left_out = |what: &str, code: c_int| {
             let computed = n.len() == 256 && matches!(what, "valid" | "not signed");
             cfg!(miri) && code != INVALID && !computed
@@ -394,8 +394,8 @@ fn verify_needs_the_scheme_and_the_hash() {
         for g in functions.iter().filter(|g| g.n.len() == f.n.len()) {
             let own = f.name == g.name;
             others += usize::from(!own);
-            // Under Miri the own function of each scheme with SHA-384 from
-            // 3072 bits, for the cost of a verification.
+            // Under Miri, where a verification is slow, the own function of
+            // each scheme with SHA-384 from 3072 bits.
             let computed = own && f.name.ends_with("SHA-384") && f.n.len() != 256;
             if cfg!(miri) && !computed {
                 continue;
@@ -408,8 +408,8 @@ fn verify_needs_the_scheme_and_the_hash() {
     assert_eq!(others, 18 * 5);
 }
 
-/// The answer depends on every byte of `e`: with the highest changed, the
-/// signature does not verify.
+/// The answer depends on the high bytes of `e`: with the highest, or the
+/// upper four, cleared, the signature does not verify.
 #[test]
 fn verify_reads_all_of_e() {
     if !in_own_process("rsa::verify_tests::verify_reads_all_of_e") {
@@ -424,7 +424,7 @@ fn verify_reads_all_of_e() {
         ] {
             let got = f.call(&f.wide_e_n, e, b"", &f.empty);
             assert_eq!(got, code, "{}, e = {e}", f.name);
-            // One verification under Miri, for the cost of each.
+            // One verification under Miri, where each is slow.
             if cfg!(miri) {
                 return;
             }
@@ -516,8 +516,8 @@ fn verify_codes_under_a_refusing_profile() {
             (f.e, &f.n, INVALID),
             (3, &f.signature, INVALID),
         ] {
-            // Under Miri the inputs the module refuses show that the service
-            // is admitted, for the cost of a verification.
+            // Under Miri, where a verification is slow, only the inputs the
+            // module refuses, which show that the service is admitted.
             if cfg!(miri) && code != INVALID {
                 continue;
             }
@@ -582,7 +582,7 @@ fn c_verify_refuses_message_longer_than_the_hash_accepts() {
             u64::MAX
         };
         for (before, code) in [(longest - 7, MISMATCH), (longest - 6, INVALID)] {
-            // The refusal alone under Miri, for the cost of a verification.
+            // The refusal alone under Miri, where a verification is slow.
             if cfg!(miri) && code == MISMATCH {
                 continue;
             }

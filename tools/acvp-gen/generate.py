@@ -1009,7 +1009,7 @@ AES_ACVP_AFT_MODES = [
 ]
 
 AES_ACVP_AEAD_MODES = [
-    # (algorithm, acvp_dir, picker_fn_name)
+    # (algorithm, acvp_dir, key in AES_AEAD_PICKERS)
     ("ACVP-AES-GCM", "ACVP-AES-GCM-1.0", "gcm"),
     ("ACVP-AES-CCM", "ACVP-AES-CCM-1.0", "ccm"),
     ("ACVP-AES-KW", "ACVP-AES-KW-1.0", "kw"),
@@ -1247,8 +1247,10 @@ def _entries(body: list[str]) -> list[tuple[str | None, list[str]]]:
 
 
 def merge_manifest(generated: list[str], existing: str) -> list[str]:
-    """Return the generated manifest with everything of `existing` it does
-    not produce kept.
+    """Return the generated manifest with the sections, rows and comments of
+    `existing` that it does not produce kept. The lines of `existing` before
+    its first section are not kept, except the comment lines directly above
+    that section's header.
 
     A row is a `KEY = value` entry under a `[section]` header, with the
     comment lines before it and, for a value written over several lines, its
@@ -1785,9 +1787,9 @@ def main() -> int:
 
     # Vendor slim AFT slices for AES block-cipher modes handled
     # by the acvp-harness dispatcher. No `generated.rs` entries are
-    # emitted here: the AES power-up KATs live in
-    # `oxicrypt-aes` and read from its own vector module. These slices feed
-    # only the ACVP dispatcher's round-trip tests.
+    # emitted here: the AES power-up KATs and their vectors are in
+    # `oxicrypt-aes`. These slices feed only the ACVP dispatcher's
+    # round-trip tests.
     manifest.append("[acvp_server.aes_aft]")
     for algorithm, algo_dir, require_byte_aligned in AES_ACVP_AFT_MODES:
         src = args.acvp_cache / f"{algo_dir}.json"

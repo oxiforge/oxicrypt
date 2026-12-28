@@ -7,8 +7,8 @@
 //! ```
 //!
 //! with `a = -3 mod p` and `b` the 384-bit constant from SP 800-186.
-//! We use the `a = -3` optimized addition / doubling formulas from
-//! the EFD.
+//! Doubling uses the `a = -3` formulas `dbl-2001-b`, and mixed addition the
+//! formulas `madd-2007-bl`, of the Explicit-Formulas Database (EFD).
 //!
 //! A point is stored as three [`Fp384`] coordinates `(X, Y, Z)`. The
 //! affine representative is `(X · Z^-2, Y · Z^-3)`. The point at
@@ -276,7 +276,7 @@ impl Point384 {
     /// Jacobian mixed addition for the ladder of [`Point384::mul`], written
     /// to `out`, without a branch on the identity.
     /// `Point::add_mixed_ct` of [`crate::p256_point`] gives the reason,
-    /// and the operands for which the result is wrong.
+    /// and the one case in which the result is wrong.
     fn add_mixed_ct(&self, other_x: &Fp384, other_y: &Fp384, out: &mut Point384) {
         let Point384 { x, y, z } = self;
         in_place! { Fp384:

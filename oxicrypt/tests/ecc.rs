@@ -88,7 +88,7 @@ const P384: Curve = Curve {
 const CURVES: [Curve; 2] = [P256, P384];
 
 impl Curve {
-    /// The public keys that fail validation, each for one reason.
+    /// Public keys that fail validation, each with what was done to it.
     fn invalid_keys(&self) -> [(&'static str, Vec<u8>); 5] {
         let valid = unhex(&self.rfc.public_key());
         let with = |at: usize, bytes: &[u8]| {
@@ -301,8 +301,9 @@ fn a_drbg_that_cannot_serve_is_refused() {
 
 // ----- profiles and the module state -----
 
-/// Every call of `curve` is refused with `error`, whatever else is wrong: a
-/// key that is invalid, an `r` of 0, a DRBG with no instantiation.
+/// Verification and key generation on `curve` are refused with `error`,
+/// whatever else is wrong: a key that is invalid, an `r` of 0, a DRBG with no
+/// instantiation.
 fn assert_refused_first(m: Module, curve: &Curve, error: &Error) {
     let name = curve.name;
     let key = unhex(&curve.rfc.public_key());
@@ -408,8 +409,9 @@ fn ecc_on_a_module_not_operational_is_refused_child() {
 /// consumes it, unless `OXICRYPT_TEST_LEAVE` is 1: it is then left alone, with
 /// code 5. `OXICRYPT_TEST_HANDLES` counts what happened to them, as `<P-256
 /// consumed> <P-256 freed> <P-384 consumed> <P-384 freed>`, and
-/// `OXICRYPT_TEST_CALLS` the calls of the other six functions. A message is
-/// empty, `message`, or long, with a first byte of 1 and a last byte of 7.
+/// `OXICRYPT_TEST_CALLS` the calls of the six functions that are not a
+/// `_free`. A message is empty, `message`, or long, with a first byte of 1 and
+/// a last byte of 7.
 #[cfg(target_os = "linux")]
 const SHIM: &str = r#"
 #include <stdint.h>
@@ -658,8 +660,8 @@ fn the_library_decides_every_ecc_refusal_child() {
     }
 }
 
-/// Of each handle, the shared-secret call or the drop of its key takes one,
-/// once, however the key ends.
+/// Each handle is released once, by the shared-secret call or by the drop of
+/// its key, however the key ends.
 #[cfg(target_os = "linux")]
 #[test]
 fn each_ecdh_handle_is_freed_once() {

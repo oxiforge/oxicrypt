@@ -2,8 +2,8 @@
 //!
 //! This module implements the EMSA-PKCS1-v1_5 encoding step from
 //! RFC 8017 §9.2 for exactly one hash function, SHA-256. Signing uses it,
-//! and so does the verification of the pairwise consistency test and of
-//! the power-up self-test; the verification services encode for their
+//! and so do the verifications of the pairwise consistency test and of
+//! [`crate::self_test`]; the verification services encode for their
 //! three hashes themselves. The EM format is:
 //!
 //! ```text
@@ -23,8 +23,8 @@
 //! gives `PS` length `256 - 51 - 3 = 202` octets of `0xff`, then the
 //! final EM is 256 bytes.
 //!
-//! That verification reconstructs this fixed EM from the expected
-//! message hash and compares every byte of it, by
+//! Those verifications reconstruct this fixed EM from the expected
+//! message hash and compare every byte of it, by
 //! [`oxicrypt_module::ct_eq`],
 //! with the EM recovered from RSAVP1. No lax parsing, no
 //! "parameters absent or NULL" wiggle room — we accept exactly the

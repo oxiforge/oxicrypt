@@ -4,11 +4,11 @@
 //! Given an odd modulus `n` with `2^4095 ≤ n < 2^4096`, we build a
 //! [`MontCtx4096`] for CIOS Montgomery multiplication.
 //!
-//! # Constant-time contract
+//! # Timing
 //!
-//! `mont_mul`, `to_mont`, `from_mont`, and `pow_secret` are constant
-//! time with respect to operand values. `pow_public_u64` is **not**
-//! constant time in the exponent.
+//! `pow_secret` has a fixed schedule; that it is constant time at this
+//! width is unproven, as `mont_impl.rs` states. `pow_public_u64` is
+//! **not** constant time in the exponent.
 
 #![allow(
     clippy::indexing_slicing,

@@ -73,9 +73,7 @@ pub(crate) const P: [u64; 4] = [
 /// `-p^(-1) ≡ 1`. Pinned here so a reader doesn't have to re-derive it.
 const NP: u64 = 0x0000_0000_0000_0001;
 
-/// `R mod p` where `R = 2^256`. This is the Montgomery form of `1`
-/// and is used to cheaply construct the multiplicative identity
-/// without running a full `to_montgomery` conversion.
+/// `R mod p` where `R = 2^256`. This is the Montgomery form of `1`.
 const R_MOD_P: [u64; 4] = [
     0x0000_0000_0000_0001,
     0xffff_ffff_0000_0000,
@@ -140,10 +138,8 @@ impl Fp {
     /// Decode a big-endian 32-byte field element encoding, rejecting
     /// values `>= p`.
     ///
-    /// SEC1 §2.3.6 specifies that field elements are encoded as
-    /// fixed-width big-endian byte strings. This constructor returns
-    /// `None` for any 32-byte string that does not represent a
-    /// canonical element of `GF(p)`.
+    /// SEC1 §2.3.6: a string whose integer is not in `[0, p-1]` is invalid,
+    /// and gives `None`.
     pub(crate) fn from_bytes(bytes: &[u8; 32]) -> Option<Fp> {
         // Parse big-endian into little-endian u64 limbs.
         let mut raw = Wiped::<4>::new(WipedLimbs::Working);

@@ -379,7 +379,7 @@ mod tests {
         // body holds the skip call that makes it a policy guard: an ignored
         // test, or one in a file no module line names, never runs, and a
         // guard that does not skip on absence is not one this gate speaks for.
-        const GUARDED: [&str; 26] = [
+        const GUARDED: [&str; 27] = [
             "policy_states_the_alpha_values_the_code_implements",
             "policy_seed_path_labels_match_the_code",
             "alpha_means_the_same_thing_in_the_policy_and_the_crate_doc",
@@ -406,6 +406,7 @@ mod tests {
             "policy_hash_statements",
             "policy_hash_usage_rules",
             "policy_aes_acceleration_statement",
+            "policy_rsa_verification_statements",
         ];
         let lib = read_doc("tools/doc-guard/src/lib.rs");
         let modules: Vec<(String, String)> =
@@ -4505,9 +4506,6 @@ documented here only for completeness:
         let mut cited = Vec::new();
         collect(&repo_root(), &mut cited);
 
-        // Anti-vacuity: a walk that found nothing would make the assertion below
-        // trivially true. These bounds are deliberately loose — they exist to
-        // catch a broken walk, not to pin a count that legitimately moves.
         // Criterion IDs must be bare `- [ ] ISC-N:`; a bolded ID makes
         // downstream criterion parsers return nothing for the whole file,
         // silently. A count threshold does not catch a single bolded line,
@@ -4523,6 +4521,9 @@ documented here only for completeness:
             bolded.join("\n  ")
         );
 
+        // Anti-vacuity: a walk that found nothing would make the assertion below
+        // trivially true. These bounds are deliberately loose — they exist to
+        // catch a broken walk, not to pin a count that legitimately moves.
         assert!(
             defined.len() > 100,
             "ISA.md defines only {} criteria — the parser found almost nothing, \
@@ -6053,8 +6054,8 @@ documented here only for completeness:
 
     // ----- TLS key derivation: the crate, the C header and the policy -----
 
-    /// The root that `read_source`, `read_source_dir`, and the
-    /// validated-configuration and acceleration-surface checks read from:
+    /// The root that `read_source`, `read_source_dir` and every check that
+    /// calls this function read from:
     /// `$OXICRYPT_DOC_GUARD_ROOT` when it is set and not empty, otherwise
     /// this checkout. `read_doc` and `workspace_rs_files` always read this
     /// checkout. A run with the variable set to a non-empty value fails

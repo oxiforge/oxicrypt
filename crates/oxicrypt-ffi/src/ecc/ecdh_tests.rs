@@ -298,8 +298,8 @@ fn second_p384_handle(first: Handle) -> Handle {
 #[test]
 fn ecdh_handles_agree() {
     shared();
-    // Under Miri one P-384 key agrees with its own public key, for the cost
-    // of a generation.
+    // Under Miri, where a generation is slow, one P-384 key agrees with its
+    // own public key.
     if cfg!(miri) {
         let (c, drbg) = (&CURVES[1], drbg());
         let (key, public) = c.key(drbg);
@@ -357,8 +357,8 @@ fn ecdh_handle_is_consumed() {
     }
     alone_under(AlgorithmProfile::Unrestricted);
     let drbg = drbg();
-    // Under Miri the calls refused before they read the key, for the cost of
-    // a generation. `ecdh_handles_agree` has a P-384 key there, and
+    // Under Miri, where a generation is slow, only the calls refused before
+    // they read the key. `ecdh_handles_agree` has a P-384 key there, and
     // `faults::ecdh_every_end_of_a_handle_wipes_the_key` a P-256 one.
     if cfg!(miri) {
         for c in &CURVES {
@@ -695,7 +695,7 @@ fn ecdh_generate_refuses_pointers_and_ranges_first() {
     let drbg = drbg();
     for c in &CURVES {
         assert_eq!(check_generate_ranges(c, drbg), 10);
-        // Under Miri P-256 alone, for the cost of a generation.
+        // Under Miri, where a generation is slow, P-256 alone.
         if cfg!(miri) && c.name != "P-256" {
             continue;
         }
@@ -726,8 +726,10 @@ fn ecdh_generate_refuses_pointers_and_ranges_first() {
 }
 
 /// The refusals after the module state, with two conditions true at once for
-/// each adjacent pair that has two codes. Each refusal that comes after the
-/// memory for the handle wipes and frees that memory.
+/// each adjacent pair that has two codes, except the pairs with the memory
+/// for the handle, which `faults::ecdh_generate_without_memory` has. Each
+/// refusal that comes after the memory for the handle wipes and frees that
+/// memory.
 #[test]
 fn ecdh_generate_walks_the_order_of_checks() {
     let name = "ecc::ecdh_tests::ecdh_generate_walks_the_order_of_checks";
@@ -782,7 +784,7 @@ fn ecdh_generate_walks_the_order_of_checks() {
         }
         refuses(c, never, UNINSTANTIATED);
         // The refusals changed nothing: the handle still serves. Not under
-        // Miri, for the cost of a generation.
+        // Miri, where a generation is slow.
         if !cfg!(miri) {
             (c.free)(c.key(strong).0);
         }
@@ -842,8 +844,8 @@ fn ecdh_generate_refused_at_a_copy() {
     shared();
     let drbg = drbg();
     for c in &CURVES {
-        // Under Miri P-256 alone at the second copy, for the cost of a
-        // generation.
+        // Under Miri, where a generation is slow, P-256 alone at the second
+        // copy.
         if cfg!(miri) && c.name != "P-256" {
             continue;
         }
@@ -881,7 +883,7 @@ fn restricted_profile(profile: AlgorithmProfile) {
     alone_under(profile);
     let [p256, p384] = &CURVES;
     let drbg = drbg();
-    // Under Miri the refusals alone, for the cost of a generation.
+    // Under Miri, where a generation is slow, the refusals alone.
     if !cfg!(miri) {
         let (a, public_a) = p384.key(drbg);
         let (b, public_b) = p384.key(drbg);
@@ -981,8 +983,8 @@ mod faults {
         alone_under(AlgorithmProfile::Unrestricted);
         let drbg = drbg();
         // Unarmed, the same call answers: the refusal below is the fault's.
-        // Under Miri a draw stands in for it, for the cost of a generation:
-        // a reseed is due only after an output.
+        // Under Miri, where a generation is slow, a draw stands in for it: a
+        // reseed is due only after an output.
         if cfg!(miri) {
             let mut drawn = [0; 32];
             // SAFETY: `drbg` is live and `drawn` is valid for its length.
@@ -1130,8 +1132,8 @@ mod faults {
         }
         alone_under(AlgorithmProfile::Unrestricted);
         let drbg = drbg();
-        // Under Miri P-256 alone, freed in the error state or consumed with
-        // an answer, for the cost of a generation.
+        // Under Miri, where a generation is slow, P-256 alone, freed in the
+        // error state or consumed with an answer.
         let curves = if cfg!(miri) { &CURVES[..1] } else { &CURVES };
         let mut keys = Vec::new();
         for c in curves {

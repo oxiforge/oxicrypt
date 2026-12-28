@@ -2,19 +2,21 @@
 //!
 //! CRT half-width companion of [`crate::mont3072`]. Two roles:
 //!
-//!   * **Key generation.** [`crate::keygen`] (once extended to 3072 bits)
-//!     runs Miller-Rabin primality testing on 1536-bit prime candidates
+//!   * **Key generation.** [`crate::keygen3072`] tests 1536-bit prime
+//!     candidates with Miller-Rabin and computes `qInv = q^(p−2) mod p`,
 //!     via [`MontCtx1536::pow_public_u1536`].
 //!
-//!   * **CRT sign path.** Each half-modulus `p`/`q` of an RSA-3072 key
-//!     is used by [`MontCtx1536::pow_secret`] to raise the message
-//!     representative to `dP`/`dQ` during CRT signing.
+//!   * **CRT private-key path.** Each half-modulus `p`/`q` of an RSA-3072
+//!     key is used by [`MontCtx1536::pow_secret`] to raise the message
+//!     representative to `dP`/`dQ` during CRT signing and decryption.
 //!
-//! # Constant-time contract
+//! # Timing
 //!
 //! `pow_public_u64` and `pow_public_u1536` are **not** constant time
-//! in the exponent. `pow_secret` is constant-time in the exponent
-//! (fixed schedule, constant-time table lookup).
+//! in the exponent. Key generation calls the second with secret
+//! exponents: `p − 2`, and the odd part of `p − 1` and `q − 1`. That
+//! its timing reveals nothing about the key is unproven. `pow_secret` has a fixed schedule; that it is
+//! constant time at this width is unproven, as `mont_impl.rs` states.
 
 #![allow(
     clippy::indexing_slicing,
@@ -44,9 +46,10 @@ define_mont_type! {
 // ---- Keygen-specific: wide public-exponent ladder for Miller-Rabin ----
 
 impl MontCtx1536 {
-    /// `base^exp mod n` for a 1536-bit public exponent (Miller-Rabin
-    /// witness path). Left-to-right square-and-multiply.
-    /// **Not** constant time in `exp`.
+    /// `base^exp mod n` for a 1536-bit exponent, used by RSA-3072 key
+    /// generation for Miller-Rabin and for `qInv = q^(p−2) mod p`.
+    /// Left-to-right square-and-multiply. **Not** constant time in `exp`,
+    /// which is secret in both uses.
     pub fn pow_public_u1536(&self, base: &U1536, exp: &U1536) -> U1536 {
         let mut top: Option<usize> = None;
         for i in (0..LIMBS).rev() {

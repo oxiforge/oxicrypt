@@ -37,7 +37,7 @@ use shared::{
 use signatures::{MODULI, SIGNATURES};
 
 const MAX_OPS: usize = 32;
-/// The calls of one input that reach the arithmetic.
+/// The most calls of one input that reach the arithmetic.
 const MAX_COSTLY: usize = 8;
 
 type VerifyFn = unsafe extern "C" fn(*const u8, u64, *const u8, usize, *const u8) -> c_int;

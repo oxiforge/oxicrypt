@@ -12,9 +12,10 @@ use core::sync::atomic::AtomicU64;
 pub(crate) struct OxiHandle<T> {
     pub(crate) inner: Option<T>,
     /// The process that instantiated the handle's DRBG from the module's
-    /// seed path, or 0 if it never was. Set by the typed DRBG handles'
-    /// `_instantiate_from_module` and read on every call that reaches
-    /// their DRBG; other handles leave it 0.
+    /// seed path, or 0 while it has no current instantiation. Set by the
+    /// typed DRBG handles' `_instantiate_from_module`, which does not read
+    /// it, and read by every other call that uses their DRBG; other handles
+    /// leave it 0.
     pub(crate) pid: AtomicU64,
 }
 
@@ -27,9 +28,6 @@ impl<T> OxiHandle<T> {
     }
 
     /// Borrow the inner state.
-    ///
-    /// Read-only accessor that hides the `Option<T>` representation
-    /// from callers.
     pub(crate) fn as_ref(&self) -> Option<&T> {
         self.inner.as_ref()
     }
@@ -38,7 +36,7 @@ impl<T> OxiHandle<T> {
     ///
     /// Required by handle types that mutate per-call state (e.g.
     /// `OxiHmacDrbgSha256`, where `instantiate` / `reseed` / `generate`
-    /// each advance the DRBG's internal `(K, V, reseed_counter)`
+    /// each change the DRBG's internal `(K, V, reseed_counter)`
     /// tuple).
     pub(crate) fn as_mut(&mut self) -> Option<&mut T> {
         self.inner.as_mut()

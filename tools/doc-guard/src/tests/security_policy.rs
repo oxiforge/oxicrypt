@@ -1,6 +1,7 @@
-//! The Security Policy's statements on hashing, HMAC, SHAKE and acceleration,
-//! against the "Security Policy" sections of `prd/hash-and-hmac.md`,
-//! `prd/module.md` and `prd/aes.md` and against the code.
+//! The Security Policy's statements on hashing, HMAC, SHAKE, acceleration and
+//! RSA verification, against the "Security Policy" sections of
+//! `prd/hash-and-hmac.md`, `prd/module.md`, `prd/aes.md` and `prd/rsa.md` and
+//! against the code.
 //!
 //! A statement is data: the passages and tables that carry it, each given by
 //! a few words. A count, a bound or a list that the code holds is read there.
@@ -20,8 +21,8 @@ use super::hash_sources::{collapsed, production_code};
 use super::slh_dsa_buffers::{matching_close, split_top_level};
 use super::validated_configuration::{DEFINITION, Definition, Implementation};
 use super::{
-    abi_inventory, is_inventory_fn_line, named_fn_body, policy_section, read_policy, read_source,
-    read_source_dir, skip_without_policy, table_rows,
+    abi_inventory, gate_services, is_inventory_fn_line, named_fn_body, policy_section, read_policy,
+    read_source, read_source_dir, service_owning_crates, skip_without_policy, table_rows,
 };
 use acvp_harness::handlers::caps;
 use acvp_harness::json::{self, JsonValue};
@@ -2084,6 +2085,197 @@ fn aes_statements() -> [Statement; 4] {
     ]
 }
 
+// ----- `prd/rsa.md`, verification -----
+
+/// A verification service of `oxicrypt-rsa`. Its name gives the scheme, the size
+/// and the hash.
+struct RsaVerification {
+    /// The name of the `Service` variant.
+    service: String,
+    discriminant: u32,
+    /// Whether the scheme is PSS, else PKCS #1 v1.5.
+    pss: bool,
+    bits: String,
+    /// The number in the name of the hash.
+    hash: String,
+}
+
+/// Every verification service that `oxicrypt-module` gives to `oxicrypt-rsa`.
+fn rsa_verifications() -> Vec<RsaVerification> {
+    let (services, _) = service_owning_crates();
+    let found: Vec<RsaVerification> = services
+        .into_iter()
+        .filter(|(_, (owner, _))| owner == "oxicrypt-rsa")
+        .filter_map(|(service, (_, discriminant))| {
+            let (scheme, of) = service.strip_prefix("Rsa")?.split_once("Verify")?;
+            let (bits, hash) = of.split_once("Sha").expect("a size and a hash");
+            assert!(["Pss", "Pkcs1v15"].contains(&scheme), "{service}");
+            Some(RsaVerification {
+                pss: scheme == "Pss",
+                bits: bits.to_owned(),
+                hash: hash.to_owned(),
+                discriminant,
+                service: service.clone(),
+            })
+        })
+        .collect();
+    let distinct = |of: fn(&RsaVerification) -> &str| {
+        let mut values: Vec<&str> = found.iter().map(of).collect();
+        values.sort_unstable();
+        values.dedup();
+        values.len()
+    };
+    // Each scheme at each size with each hash.
+    let sizes = distinct(|v| &v.bits);
+    assert_eq!(found.len(), 2 * sizes * distinct(|v| &v.hash));
+    assert!(sizes > 1);
+    found
+}
+
+/// `"a, b and c"` for the sizes of `services`, in order.
+fn rsa_sizes<'a>(services: impl Iterator<Item = &'a RsaVerification>) -> String {
+    let mut sizes: Vec<&str> = services.map(|v| v.bits.as_str()).collect();
+    sizes.sort_unstable();
+    sizes.dedup();
+    let (last, others) = sizes.split_last().expect("a size");
+    format!("{} and {last}", others.join(", "))
+}
+
+/// A fault when §4.2 has more or fewer rows for RSA verification than there are
+/// services.
+fn rsa_verification_rows(policy: &str) -> Vec<String> {
+    let rows = section(policy, "4.2").lines().filter(|line| {
+        let label = line.split('|').nth(1).unwrap_or_default().trim();
+        label.starts_with("rsa-") && label.contains(" verify")
+    });
+    let (rows, services) = (rows.count(), rsa_verifications().len());
+    if rows == services {
+        return Vec::new();
+    }
+    vec![format!("§4.2 has {rows} rows for {services} services")]
+}
+
+/// The row of §4.2 for `v`, which `Cnsa1` and `Migration` admit or do not.
+fn rsa_verification_row(v: &RsaVerification, admitted: bool) -> Passage {
+    let (label, scheme, name) = if v.pss {
+        ("PSS", "RSASSA-PSS", "pss")
+    } else {
+        ("PKCS#1 v1.5", "RSASSA-PKCS1-v1_5", "pkcs1_v15")
+    };
+    let profiles = if admitted { "U, C1, M" } else { "U" };
+    let RsaVerification {
+        service,
+        discriminant,
+        bits,
+        hash,
+        ..
+    } = v;
+    p(
+        "4.2",
+        format!(
+            "| RSA-{bits} {label} verify (SHA-{hash}) | + {scheme} with SHA-{hash} \
+             + | {profiles} | + `{name}_verify_{bits}` + `RsaHash::Sha{hash}` \
+             + `oxi_rsa_{name}_verify_{bits}_sha{hash}` + `Service::{service}` ({discriminant})"
+        ),
+    )
+}
+
+/// The statements of `prd/rsa.md` that concern verification, each named by
+/// the start of its bullet.
+fn rsa_verification_statements() -> [Statement; 7] {
+    let services = rsa_verifications();
+    let (cnsa1, cnsa2) = (
+        gate_services("is_cnsa1_allowed"),
+        gate_services("is_cnsa2_allowed"),
+    );
+    let admitted: Vec<&RsaVerification> = services
+        .iter()
+        .filter(|v| cnsa1.contains(&v.service))
+        .collect();
+    assert!(admitted.iter().all(|v| v.hash == "384"));
+    assert!(services.iter().all(|v| !cnsa2.contains(&v.service)));
+    let rows = services
+        .iter()
+        .map(|v| rsa_verification_row(v, cnsa1.contains(&v.service)));
+    let sizes = rsa_sizes(services.iter());
+    [
+        Statement {
+            rule: Some(rsa_verification_rows),
+            ..statement("Service rows", rows.collect())
+        },
+        statement(
+            "The indicator",
+            vec![p(
+                "4.2",
+                "indicator + RSA verification / indicator of each of these services \
+                 + success return + module state \
+                 / verification returns `SignatureError::Mismatch` + `TagMismatch = 22` + not valid \
+                 + answer of the approved service + not a refusal \
+                 / `InvalidInput`, 5 in C + public key + refused + no signature was checked",
+            )],
+        ),
+        statement(
+            "Self-tests",
+            vec![p(
+                "10.1",
+                format!(
+                    "one KAT of the verification services at each of {sizes} bits + PKCS#1 v1.5 \
+                     + SHA-256 + NIST + must verify + changed must not \
+                     / code of the verification services + `oxicrypt_rsa::KATS` ({} entries)",
+                    self_tests("oxicrypt_rsa").len()
+                ),
+            )],
+        ),
+        statement(
+            "CNSA 1.0",
+            vec![p(
+                "4.9",
+                format!(
+                    "| RSA verify / `Cnsa1` and `Migration` admit + with SHA-384 at {} bits \
+                     + `AlgorithmRestricted = 6` + under `Cnsa2` all",
+                    rsa_sizes(admitted.iter().copied())
+                ),
+            )],
+        ),
+        statement(
+            "SSP rows",
+            vec![p(
+                "9.1",
+                "| RSA public key `(n, e)` of a signature to verify | PSP | `oxicrypt-rsa` | \
+                 + verification functions + not retained by the module",
+            )],
+        ),
+        statement(
+            "Result codes",
+            vec![
+                p(
+                    "4.9",
+                    "RSA verification returns `TagMismatch = 22` + does not verify \
+                     + `InvalidInput = 5` + input it refuses",
+                ),
+                p(
+                    "4.9",
+                    format!(
+                        "RSA verify + `pkcs1_v15_verify_<bits>` + `pss_verify_<bits>` + {sizes} bits \
+                         / `SignatureError::Mismatch` + below the modulus + does not verify \
+                         + `SignatureError::Module(Error::InvalidInput)` + public key was refused \
+                         / first to `TagMismatch = 22` + second to `InvalidInput = 5`"
+                    ),
+                ),
+            ],
+        ),
+        statement(
+            "The certificate path",
+            vec![p(
+                "11.3",
+                "RSA verification / checks the form of a public key \
+                 / not check + modulus is a product of two primes \
+                 / operator obtains assurance / certificate path supplies it",
+            )],
+        ),
+    ]
+}
+
 // ----- the tests -----
 
 /// Every statement of the module's PRD.
@@ -2169,6 +2361,47 @@ fn policy_aes_acceleration_statement() {
         return;
     };
     assert_statements_hold(&policy, &statements);
+}
+
+/// The statements of `prd/rsa.md` on signature verification, with a row of
+/// §4.2 for each verification service.
+#[test]
+fn policy_rsa_verification_statements() {
+    let statements = rsa_verification_statements();
+    // The heading of a bullet here is part of its first sentence or ends one.
+    let prd = read_source("prd/rsa.md");
+    let bullets = policy_section(&prd, "## Security Policy").expect("the section");
+    for Statement { name, .. } in &statements {
+        let heading = format!("- **{name}");
+        let named = bullets.lines().filter(|line| line.starts_with(&heading));
+        assert_eq!(named.count(), 1, "{name}");
+    }
+    let Some(policy) = read_policy() else {
+        skip_without_policy("policy_rsa_verification_statements");
+        return;
+    };
+    assert_statements_hold(&policy, &statements);
+
+    // The row or the paragraph of each statement removed, and a row more.
+    let policy = one_line_blocks(&policy);
+    for statement in &statements {
+        for passage in &statement.passages {
+            let own = section(&policy, passage.section);
+            let holds = |line: &&str| lacks(line, &passage.clauses).is_empty();
+            let block = own.lines().find(holds).expect("the block of the passage");
+            let without = policy.replacen(&format!("{block}\n"), "", 1);
+            assert!(without.len() < policy.len(), "{block}");
+            assert!(!faults(&without, statement).is_empty(), "{block}");
+        }
+    }
+    let row = section(&policy, "4.2")
+        .lines()
+        .find(|line| line.starts_with("| rsa-2048 pss verify"))
+        .expect("a row of RSA verification");
+    let other = row.replace("rsa-2048", "rsa-1024");
+    let more = policy.replacen(row, &format!("{row}\n{other}"), 1);
+    assert_eq!(rsa_verification_rows(&policy).len(), 0);
+    assert_eq!(rsa_verification_rows(&more).len(), 1);
 }
 
 /// The documents that state totals of the AES self-tests.

@@ -295,13 +295,27 @@ modules:
     no_std: false
     depends_on:
       - oxicrypt-module
+      - oxicrypt-integrity
       - oxicrypt-sha
+      - oxicrypt-xof
       - oxicrypt-hmac
       - oxicrypt-aes
+      - oxicrypt-cmac
       - oxicrypt-drbg
       - oxicrypt-ecdsa
       - oxicrypt-eddsa
       - oxicrypt-ecdh
+      - oxicrypt-dh
+      - oxicrypt-rsa
+      - oxicrypt-ml-dsa
+      - oxicrypt-ml-kem
+      - oxicrypt-slh-dsa
+      - oxicrypt-lms
+      - oxicrypt-xmss
+      - oxicrypt-kdf
+      - oxicrypt-tls-kdf
+      - oxicrypt-zeroize
+      - oxicrypt-platform
 
   - name: oxicrypt-tls-kdf
     description: TLS 1.2 KDF in its RFC 7627 form (extended master secret and key block, SP 800-135r1 §4.2.2) over HMAC-SHA-256/384/512, and TLS 1.3 HKDF-Expand-Label and Derive-Secret (RFC 8446 §7.1) over HMAC-SHA-256/384; each function is generic over a sealed per-version HMAC trait and gated on that version and hash's service.
@@ -708,11 +722,11 @@ types:
       - name: SelfTestFailed
         description: Power-up self-test failed during init.
       - name: ConditionalTestFailed
-        description: A pairwise consistency test failed during operation; the module is in its error state.
+        description: A conditional self-test failed during operation, either a pairwise consistency test or the validation of a new ECDH public key; the module is in its error state.
       - name: AlreadyInitialized
         description: oxi_init called more than once.
       - name: InvalidInput
-        description: "An argument the function does not accept: an invalid domain element, a length out of range, overlapping ranges, a range past the end of the address space, a NULL optional pointer with a non-zero length, a key handle of another mode, a DRBG handle inherited across fork, a TLS record key handle that another process built or that was built for the other direction, or a mac_len of oxi_hmac_verify that is not the MAC length."
+        description: "An argument the function does not accept: an invalid domain element, such as a point not on the curve or an ECDSA signature whose r or s is out of range, an RSA public key with an invalid modulus or exponent, an RSA signature not below the modulus, a length out of range, a SHA-2 message past its length bound, overlapping ranges, a range past the end of the address space, a NULL message or optional pointer with a non-zero length, a key handle of another mode, an ECDH key, hash, HMAC or SHAKE handle of another type, a DRBG handle inherited across fork, a TLS record key handle that another process built or that was built for the other direction, or a mac_len of oxi_hmac_verify that is not the MAC length."
       - name: AlgorithmRestricted
         description: The active algorithm profile does not admit the service, or the DRBG passed to it, or the function is a retired one, which returns this code under every profile.
       - name: NotImplemented
@@ -1093,7 +1107,7 @@ types:
   - name: RsaPrivateKey2048
     module: oxicrypt-rsa
     kind: struct
-    description: RSA-2048 private key holding (n, e, d) and optional CRT components; runs a pairwise consistency test on construction, whose failure in generate returns ConditionalTestFailed with reason "RSA pairwise consistency" and puts the module in its error state, and whose failure on a key imported through from_components or from_components_crt returns InvalidInput and leaves the module operational.
+    description: RSA-2048 private key holding (n, e, d) and optional CRT components; runs a pairwise consistency test on construction, whose failure in generate returns ConditionalTestFailed with reason "RSA pairwise consistency" and puts the module in its error state, and whose failure on a key imported through from_components or from_components_crt returns InvalidInput and leaves the module operational; the test of from_components_crt does not use d, so a d that does not match the other components is accepted.
     size_bytes: null
     security:
       contains_secret: true
@@ -11139,7 +11153,7 @@ functions:
     - name: pre_master_secret
       type: '&[u8]'
       direction: in
-      description: Pre-master secret from the key-exchange step; it keys the PRF's HMAC, and SP 800-131A Rev. 2 Table 9 disallows HMAC keys of less than 112 bits.
+      description: Pre-master secret from the key-exchange step, which after a finite-field Diffie-Hellman agreement is the shared secret without its leading zero bytes (RFC 5246 §8.1.2; the caller strips them) and after ECDH the whole shared secret (RFC 8422 §5.10); it keys the PRF's HMAC, and SP 800-131A Rev. 2 Table 9 disallows HMAC keys of less than 112 bits.
       constraints:
         valid_range: at least 14 bytes
     - name: session_hash
@@ -11232,6 +11246,10 @@ functions:
       error_variants:
         - name: NotOperational
           condition: Module not initialized.
+        - name: AlgorithmRestricted
+          condition: The active profile does not admit RSA-2048 PKCS#1 v1.5 signing.
+        - name: InvalidInput
+          condition: The handle's key is refused, for a handle with CRT components the signature does not verify under the public key, or the message is longer than SHA-256 accepts.
     preconditions:
       - description: Module must be Operational.
       - description: Key must have been constructed (PCT passed).
@@ -11401,6 +11419,8 @@ functions:
       error_variants:
         - name: NotOperational
           condition: Module not initialized.
+        - name: AlgorithmRestricted
+          condition: The active profile does not admit P-256 key generation.
         - name: ConditionalTestFailed
           condition: 'The pairwise consistency test (sign-then-verify) failed, reason "ECDSA P-256 pairwise consistency"; the pair is zeroized and the module has entered its error state.'
         - name: Rbg
@@ -11444,6 +11464,10 @@ functions:
       error_variants:
         - name: NotOperational
           condition: Module not initialized.
+        - name: AlgorithmRestricted
+          condition: The active profile does not admit P-256 signing.
+        - name: InvalidInput
+          condition: No k within the retry cap gives a non-zero r and s, or the message is longer than SHA-256 accepts.
         - name: Rbg
           condition: The generator produced no output, or gave 64 outputs in a row that the scalar sampler rejects (RbgError::OutputRejected).
         - name: RbgTooWeak
@@ -11829,7 +11853,7 @@ functions:
         right: |
           let z = compute_shared_secret_p256(key, &peer_public_key)?;
           let mut okm = [0u8; 32];
-          hkdf_sha256(&salt, z.as_bytes(), &info, &mut okm)?;
+          HkdfSha256::derive(Some(&salt), z.as_bytes(), &info, &mut okm)?;
           let mut aes_key = GcmKey::new();
           aes_key.set_key(&okm)?;
 
@@ -12145,7 +12169,7 @@ functions:
       - description: Module must be Operational.
       - description: Peer public key must pass partial validation (2 ≤ y ≤ p − 2).
     postconditions:
-      - description: Returns Z = y^x mod p; before using Z as keying material, the caller MUST derive keys from it with a key-derivation method SP 800-56C Rev. 2 approves, the module's one-call HKDF or its TLS 1.2 KDF.
+      - description: Returns Z = y^x mod p; before using Z as keying material, the caller MUST derive keys from it with a key-derivation method SP 800-56C Rev. 2 approves, the module's one-call HKDF, which takes all 384 bytes, or its TLS 1.2 KDF, which takes as the pre-master secret Z without its leading zero bytes (RFC 5246 §8.1.2; the caller strips them).
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -12161,7 +12185,7 @@ functions:
         right: |
           let z = compute_shared_secret_3072(&x, &y)?;
           let mut okm = [0u8; 32];
-          hkdf_sha256(&salt, &z, &info, &mut okm)?;
+          HkdfSha256::derive(Some(&salt), &z, &info, &mut okm)?;
           let mut aes_key = GcmKey::new();
           aes_key.set_key(&okm)?;
 
@@ -18042,7 +18066,7 @@ functions:
 
   - name: oxi_hkdf_sha256_extract
     module: oxicrypt-ffi
-    description: "Run HKDF-Extract (RFC 5869 §2.2) with HMAC-SHA-256 for the TLS 1.3 key schedule only, gated on TLS 1.3 KDF (HMAC-SHA-256) and refused under every CNSA profile (where oxi_hkdf_sha384 is the one-call HKDF admitted), writing the 32-byte PRK into prk_out, with a NULL or zero-length salt treated as 32 zero bytes and prk_out zeroed when the derivation fails or the module leaves the operational state before the copy."
+    description: "Run HKDF-Extract (RFC 5869 §2.2) with HMAC-SHA-256 for the TLS 1.3 key schedule only, gated on TLS 1.3 KDF (HMAC-SHA-256) and refused under every CNSA profile (all of which admit the one-call oxi_hkdf_sha384), writing the 32-byte PRK into prk_out, with a NULL or zero-length salt treated as 32 zero bytes and prk_out zeroed when the derivation fails or the module leaves the operational state before the copy."
     signature: >-
       int oxi_hkdf_sha256_extract(const uint8_t *salt_ptr, size_t salt_len,
       const uint8_t *ikm_ptr, size_t ikm_len, uint8_t *prk_out)
@@ -18079,7 +18103,7 @@ functions:
 
   - name: oxi_hkdf_sha256_expand
     module: oxicrypt-ffi
-    description: "Run HKDF-Expand (RFC 5869 §2.3) with HMAC-SHA-256 for the TLS 1.3 key schedule only, gated on TLS 1.3 KDF (HMAC-SHA-256) and refused under every CNSA profile (where oxi_hkdf_sha384 is the one-call HKDF admitted), filling okm_out with okm_len bytes from a 32-byte PRK, returning OxiResult::OutputTooLong (12) when okm_len exceeds 8160 and leaving okm_out zeroed when the derivation fails or the module leaves the operational state before the copy."
+    description: "Run HKDF-Expand (RFC 5869 §2.3) with HMAC-SHA-256 for the TLS 1.3 key schedule only, gated on TLS 1.3 KDF (HMAC-SHA-256) and refused under every CNSA profile (all of which admit the one-call oxi_hkdf_sha384), filling okm_out with okm_len bytes from a 32-byte PRK, returning OxiResult::OutputTooLong (12) when okm_len exceeds 8160 and leaving okm_out zeroed when the derivation fails or the module leaves the operational state before the copy."
     signature: >-
       int oxi_hkdf_sha256_expand(const uint8_t *prk_ptr,
       const uint8_t *info_ptr, size_t info_len,
@@ -18117,7 +18141,7 @@ functions:
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
         - name: InvalidInput
-          condition: "info_len exceeds SIZE_MAX / 2, the range of prk_ptr, info_ptr or okm_out runs past the top of the address space, or okm_out shares a byte with the PRK or the info; each checked before the module state. Also okm_len of 0, checked after the profile, leaving okm_out as passed."
+          condition: "info_len or okm_len exceeds SIZE_MAX / 2, the range of prk_ptr, info_ptr or okm_out runs past the top of the address space, or okm_out shares a byte with the PRK or the info; each checked before the module state. Also okm_len of 0, checked after the profile, leaving okm_out as passed."
 
   - name: oxi_hkdf_sha384_extract
     module: oxicrypt-ffi
@@ -18196,7 +18220,7 @@ functions:
         - name: AlgorithmRestricted
           condition: The active algorithm profile does not permit this service.
         - name: InvalidInput
-          condition: "info_len exceeds SIZE_MAX / 2, the range of prk_ptr, info_ptr or okm_out runs past the top of the address space, or okm_out shares a byte with the PRK or the info; each checked before the module state. Also okm_len of 0, checked after the profile, leaving okm_out as passed."
+          condition: "info_len or okm_len exceeds SIZE_MAX / 2, the range of prk_ptr, info_ptr or okm_out runs past the top of the address space, or okm_out shares a byte with the PRK or the info; each checked before the module state. Also okm_len of 0, checked after the profile, leaving okm_out as passed."
 
   - name: oxi_hkdf_sha512_extract
     module: oxicrypt-ffi
@@ -18268,7 +18292,7 @@ functions:
         - name: NullPointer
           condition: "prk_ptr is NULL, or info_ptr or okm_out is NULL with a non-zero length."
         - name: InvalidInput
-          condition: "info_len exceeds SIZE_MAX / 2, the range of prk_ptr, info_ptr or okm_out runs past the top of the address space, or okm_out shares a byte with the PRK or the info; each checked before the module state."
+          condition: "info_len or okm_len exceeds SIZE_MAX / 2, the range of prk_ptr, info_ptr or okm_out runs past the top of the address space, or okm_out shares a byte with the PRK or the info; each checked before the module state."
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: AlgorithmRestricted
@@ -19119,7 +19143,7 @@ functions:
       - name: pre_master_secret
         type: "const uint8_t *"
         direction: in
-        description: "pre_master_secret_len readable bytes; may be NULL only with a length of 0, which is refused."
+        description: "pre_master_secret_len readable bytes; may be NULL only with a length of 0, which is refused; after a finite-field Diffie-Hellman agreement it is the shared secret without its leading zero bytes, which the caller strips (RFC 5246 §8.1.2); after ECDH it is the whole shared secret (RFC 8422 §5.10)."
       - name: pre_master_secret_len
         type: size_t
         direction: in
@@ -19161,7 +19185,7 @@ functions:
       - name: pre_master_secret
         type: "const uint8_t *"
         direction: in
-        description: "pre_master_secret_len readable bytes; may be NULL only with a length of 0, which is refused."
+        description: "pre_master_secret_len readable bytes; may be NULL only with a length of 0, which is refused; after a finite-field Diffie-Hellman agreement it is the shared secret without its leading zero bytes, which the caller strips (RFC 5246 §8.1.2); after ECDH it is the whole shared secret (RFC 8422 §5.10)."
       - name: pre_master_secret_len
         type: size_t
         direction: in
@@ -19203,7 +19227,7 @@ functions:
       - name: pre_master_secret
         type: "const uint8_t *"
         direction: in
-        description: "pre_master_secret_len readable bytes; may be NULL only with a length of 0, which is refused."
+        description: "pre_master_secret_len readable bytes; may be NULL only with a length of 0, which is refused; after a finite-field Diffie-Hellman agreement it is the shared secret without its leading zero bytes, which the caller strips (RFC 5246 §8.1.2); after ECDH it is the whole shared secret (RFC 8422 §5.10)."
       - name: pre_master_secret_len
         type: size_t
         direction: in
@@ -22485,7 +22509,7 @@ functions:
       - name: shared_secret_out
         type: uint8_t *
         direction: out
-        description: Output buffer >= 384 bytes; receives the raw shared secret Z (big-endian)
+        description: Output buffer >= 384 bytes; receives the raw shared secret Z (big-endian), which the TLS 1.2 KDF takes as its pre-master secret without its leading zero bytes (RFC 5246 §8.1.2; the caller strips them)
     returns:
       type: int
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
@@ -22505,7 +22529,7 @@ functions:
 
   - name: oxi_dh3072_generate_keypair
     module: oxicrypt-ffi
-    description: Generate a DH-3072 key pair (private_key, public_key) from the caller's DRBG (RFC 3526 Group 15, SP 800-56Ar3 §5.7.1.1); x sampled from [1, q-1] by HMAC-DRBG-SHA-256 rejection sampling, y = 2^x mod p.
+    description: Generate a DH-3072 key pair (private_key, public_key) from the caller's DRBG (RFC 3526 Group 15, SP 800-56Ar3 §5.6.1.1); x sampled from [1, q-1] by HMAC-DRBG-SHA-256 rejection sampling, y = 2^x mod p.
     signature: >-
       int oxi_dh3072_generate_keypair(OxiHmacDrbgSha256 *drbg,
       uint8_t *private_out, uint8_t *public_out)
@@ -22527,7 +22551,13 @@ functions:
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: InvalidInput
-          condition: An argument was not a valid domain element, such as a scalar out of range or a point not on the curve.
+          condition: The DRBG handle was instantiated by another process, or rejection sampling exhausted its attempts.
+        - name: Uninstantiated
+          condition: The DRBG handle has no current instantiation.
+        - name: Busy
+          condition: The DRBG produced no output because the seed path was held too long; retry after a pause.
+        - name: EntropyUnavailable
+          condition: The entropy source failed and the module has entered its error state.
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: AlgorithmRestricted
@@ -23376,7 +23406,7 @@ functions:
         - name: NullPointer
           condition: "rbg, pk_out or sk_out is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
         - name: InvalidInput
-          condition: "An output shares a byte with another output or with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process."
+          condition: "An output shares a byte with another output or with the handle; checked before the module state. Also returned, after the profile check, for a handle that was instantiated by another process or was in use by a thread of another process at a fork."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
         - name: AlgorithmRestricted
@@ -23564,7 +23594,7 @@ functions:
         - name: NullPointer
           condition: "rbg, pk_out or sk_out is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
         - name: InvalidInput
-          condition: "An output shares a byte with another output or with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process."
+          condition: "An output shares a byte with another output or with the handle; checked before the module state. Also returned, after the profile check, for a handle that was instantiated by another process or was in use by a thread of another process at a fork."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
         - name: AlgorithmRestricted
@@ -23752,7 +23782,7 @@ functions:
         - name: NullPointer
           condition: "rbg, pk_out or sk_out is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
         - name: InvalidInput
-          condition: "An output shares a byte with another output or with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process."
+          condition: "An output shares a byte with another output or with the handle; checked before the module state. Also returned, after the profile check, for a handle that was instantiated by another process or was in use by a thread of another process at a fork."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
         - name: AlgorithmRestricted
@@ -23942,7 +23972,7 @@ functions:
         - name: NullPointer
           condition: "rbg, ek_out or dk_out is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
         - name: InvalidInput
-          condition: "An output shares a byte with another output or with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process."
+          condition: "An output shares a byte with another output or with the handle; checked before the module state. Also returned, after the profile check, for a handle that was instantiated by another process or was in use by a thread of another process at a fork."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
         - name: AlgorithmRestricted
@@ -24038,7 +24068,7 @@ functions:
         - name: NullPointer
           condition: "A pointer is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
         - name: InvalidInput
-          condition: "An output shares a byte with ek, the other output or the handle, or ek shares a byte with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process, and, after the busy check, for an ek that fails the §7.2 modulus check, before any draw."
+          condition: "An output shares a byte with ek, the other output or the handle, or ek shares a byte with the handle; checked before the module state. Also returned, after the profile check, for a handle that was instantiated by another process or was in use by a thread of another process at a fork, and, after the busy check, for an ek that fails the §7.2 modulus check, before any draw."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
         - name: AlgorithmRestricted
@@ -24124,7 +24154,7 @@ functions:
         - name: NullPointer
           condition: "rbg, ek_out or dk_out is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
         - name: InvalidInput
-          condition: "An output shares a byte with another output or with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process."
+          condition: "An output shares a byte with another output or with the handle; checked before the module state. Also returned, after the profile check, for a handle that was instantiated by another process or was in use by a thread of another process at a fork."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
         - name: AlgorithmRestricted
@@ -24218,7 +24248,7 @@ functions:
         - name: NullPointer
           condition: "A pointer is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
         - name: InvalidInput
-          condition: "An output shares a byte with ek, the other output or the handle, or ek shares a byte with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process, and, after the busy check, for an ek that fails the §7.2 modulus check, before any draw."
+          condition: "An output shares a byte with ek, the other output or the handle, or ek shares a byte with the handle; checked before the module state. Also returned, after the profile check, for a handle that was instantiated by another process or was in use by a thread of another process at a fork, and, after the busy check, for an ek that fails the §7.2 modulus check, before any draw."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
         - name: AlgorithmRestricted
@@ -24302,7 +24332,7 @@ functions:
         - name: NullPointer
           condition: "rbg, ek_out or dk_out is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
         - name: InvalidInput
-          condition: "An output shares a byte with another output or with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process."
+          condition: "An output shares a byte with another output or with the handle; checked before the module state. Also returned, after the profile check, for a handle that was instantiated by another process or was in use by a thread of another process at a fork."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
         - name: AlgorithmRestricted
@@ -24398,7 +24428,7 @@ functions:
         - name: NullPointer
           condition: "A pointer is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
         - name: InvalidInput
-          condition: "An output shares a byte with ek, the other output or the handle, or ek shares a byte with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process, and, after the busy check, for an ek that fails the §7.2 modulus check, before any draw."
+          condition: "An output shares a byte with ek, the other output or the handle, or ek shares a byte with the handle; checked before the module state. Also returned, after the profile check, for a handle that was instantiated by another process or was in use by a thread of another process at a fork, and, after the busy check, for an ek that fails the §7.2 modulus check, before any draw."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state."
         - name: AlgorithmRestricted
@@ -24518,7 +24548,7 @@ functions:
         - name: NullPointer
           condition: "rbg, pk_out or sk_out is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
         - name: InvalidInput
-          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process."
+          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle that was instantiated by another process or was in use by a thread of another process at a fork."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the call."
         - name: AlgorithmRestricted
@@ -24699,7 +24729,7 @@ functions:
         - name: NullPointer
           condition: "rbg, pk_out or sk_out is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
         - name: InvalidInput
-          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process."
+          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle that was instantiated by another process or was in use by a thread of another process at a fork."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the call."
         - name: AlgorithmRestricted
@@ -24871,7 +24901,7 @@ functions:
         - name: NullPointer
           condition: "rbg, pk_out or sk_out is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
         - name: InvalidInput
-          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process."
+          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle that was instantiated by another process or was in use by a thread of another process at a fork."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the call."
         - name: AlgorithmRestricted
@@ -25039,7 +25069,7 @@ functions:
         - name: NullPointer
           condition: "rbg, pk_out or sk_out is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
         - name: InvalidInput
-          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process."
+          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle that was instantiated by another process or was in use by a thread of another process at a fork."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the call."
         - name: AlgorithmRestricted
@@ -25207,7 +25237,7 @@ functions:
         - name: NullPointer
           condition: "rbg, pk_out or sk_out is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
         - name: InvalidInput
-          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process."
+          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle that was instantiated by another process or was in use by a thread of another process at a fork."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the call."
         - name: AlgorithmRestricted
@@ -25375,7 +25405,7 @@ functions:
         - name: NullPointer
           condition: "rbg, pk_out or sk_out is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
         - name: InvalidInput
-          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process."
+          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle that was instantiated by another process or was in use by a thread of another process at a fork."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the call."
         - name: AlgorithmRestricted
@@ -25545,7 +25575,7 @@ functions:
         - name: NullPointer
           condition: "rbg, pk_out or sk_out is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
         - name: InvalidInput
-          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process."
+          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle that was instantiated by another process or was in use by a thread of another process at a fork."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the call."
         - name: AlgorithmRestricted
@@ -25713,7 +25743,7 @@ functions:
         - name: NullPointer
           condition: "rbg, pk_out or sk_out is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
         - name: InvalidInput
-          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process."
+          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle that was instantiated by another process or was in use by a thread of another process at a fork."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the call."
         - name: AlgorithmRestricted
@@ -25881,7 +25911,7 @@ functions:
         - name: NullPointer
           condition: "rbg, pk_out or sk_out is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
         - name: InvalidInput
-          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process."
+          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle that was instantiated by another process or was in use by a thread of another process at a fork."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the call."
         - name: AlgorithmRestricted
@@ -26049,7 +26079,7 @@ functions:
         - name: NullPointer
           condition: "rbg, pk_out or sk_out is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
         - name: InvalidInput
-          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process."
+          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle that was instantiated by another process or was in use by a thread of another process at a fork."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the call."
         - name: AlgorithmRestricted
@@ -26217,7 +26247,7 @@ functions:
         - name: NullPointer
           condition: "rbg, pk_out or sk_out is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
         - name: InvalidInput
-          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process."
+          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle that was instantiated by another process or was in use by a thread of another process at a fork."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the call."
         - name: AlgorithmRestricted
@@ -26385,7 +26415,7 @@ functions:
         - name: NullPointer
           condition: "rbg, pk_out or sk_out is NULL; each pointer is checked in parameter order, and a range that runs past the top of the address space returns InvalidInput at its position."
         - name: InvalidInput
-          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle instantiated by another process."
+          condition: "An output shares a byte with the other output or with the handle; checked before the module state. Also returned, after the profile check, for a handle that was instantiated by another process or was in use by a thread of another process at a fork."
         - name: NotOperational
           condition: "oxi_init has not completed successfully, or the module has entered the terminal Error state, including during the call."
         - name: AlgorithmRestricted
@@ -27061,7 +27091,7 @@ functions:
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
         - name: InvalidInput
-          condition: "An argument was not valid: a required length or overlap rule was broken, or the handle was instantiated by another process."
+          condition: "An argument was not valid: a required length or overlap rule was broken, or the personalization string is longer than the DRBG accepts. A handle inherited from another process is accepted."
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: AlgorithmRestricted
@@ -27102,7 +27132,7 @@ functions:
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
         - name: InvalidInput
-          condition: "An argument was not valid: a required length or overlap rule was broken, or the handle was instantiated by another process."
+          condition: "An argument was not valid: a required length or overlap rule was broken, or the handle was instantiated by another process or was in use by a thread of another process at a fork."
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: AlgorithmRestricted
@@ -27154,7 +27184,7 @@ functions:
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
         - name: InvalidInput
-          condition: "An argument was not valid: a required length or overlap rule was broken, or the handle was instantiated by another process."
+          condition: "An argument was not valid: a required length or overlap rule was broken, or the handle was instantiated by another process or was in use by a thread of another process at a fork."
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: AlgorithmRestricted
@@ -27195,7 +27225,7 @@ functions:
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
         - name: InvalidInput
-          condition: "An argument was not valid: a required length or overlap rule was broken, or the handle was instantiated by another process."
+          condition: "An argument was not valid: a required length or overlap rule was broken, or the handle was instantiated by another process or was in use by a thread of another process at a fork."
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: AlgorithmRestricted
@@ -29342,7 +29372,7 @@ functions:
       - name: e
         type: uint64_t
         direction: in
-        description: Public exponent (typically 65537)
+        description: Public exponent (typically 65537); not checked, so the caller must pass an odd value of at least 65537, and with e = 1 the output is the encoded message, which anyone can decode
       - name: label_ptr
         type: const uint8_t *
         direction: in
@@ -29422,7 +29452,7 @@ functions:
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: InvalidInput
-          condition: An argument was not a valid domain element, such as a scalar out of range or a point not on the curve.
+          condition: "The ciphertext is not below the modulus, the result of the private-key operation fails its check against the public key, or the OAEP decoding fails, whichever check failed."
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: AlgorithmRestricted
@@ -29653,7 +29683,7 @@ functions:
       - name: e
         type: uint64_t
         direction: in
-        description: Public exponent
+        description: Public exponent; not checked, so the caller must pass an odd value of at least 65537, and with e = 1 the output is the encoded message, which anyone can decode
       - name: label_ptr
         type: const uint8_t *
         direction: in
@@ -29733,7 +29763,7 @@ functions:
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: InvalidInput
-          condition: An argument was not a valid domain element, such as a scalar out of range or a point not on the curve.
+          condition: "The ciphertext is not below the modulus, the result of the private-key operation fails its check against the public key, or the OAEP decoding fails, whichever check failed."
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: AlgorithmRestricted
@@ -29964,7 +29994,7 @@ functions:
       - name: e
         type: uint64_t
         direction: in
-        description: Public exponent
+        description: Public exponent; not checked, so the caller must pass an odd value of at least 65537, and with e = 1 the output is the encoded message, which anyone can decode
       - name: label_ptr
         type: const uint8_t *
         direction: in
@@ -30044,7 +30074,7 @@ functions:
       description: "OxiResult discriminant: Ok on success, otherwise one of the error variants below."
       error_variants:
         - name: InvalidInput
-          condition: An argument was not a valid domain element, such as a scalar out of range or a point not on the curve.
+          condition: "The ciphertext is not below the modulus, the result of the private-key operation fails its check against the public key, or the OAEP decoding fails, whichever check failed."
         - name: NotOperational
           condition: oxi_init has not completed successfully, or the module has entered the terminal Error state.
         - name: AlgorithmRestricted
@@ -33453,7 +33483,7 @@ functions:
 
   - name: "Module::tls12_extended_master_secret_sha256"
     module: oxicrypt
-    description: "The TLS 1.2 extended master secret with HMAC-SHA-256 (RFC 7627 §4), from the pre-master secret and the SHA-256 session hash; gated on the service TLS 1.2 KDF (HMAC-SHA-256); calls oxi_tls12_extended_master_secret_sha256."
+    description: "The TLS 1.2 extended master secret with HMAC-SHA-256 (RFC 7627 §4), from the pre-master secret, a finite-field Diffie-Hellman one without its leading zero bytes (RFC 5246 §8.1.2) and an ECDH one whole (RFC 8422 §5.10), and the SHA-256 session hash; gated on the service TLS 1.2 KDF (HMAC-SHA-256); calls oxi_tls12_extended_master_secret_sha256."
     signature: "pub fn Module::tls12_extended_master_secret_sha256(self, pre_master_secret: &[u8], session_hash: &[u8; 32]) -> Result<Tls12MasterSecret, Error>"
     returns:
       type: "Result<Tls12MasterSecret, Error>"
@@ -33475,7 +33505,7 @@ functions:
 
   - name: "Module::tls12_extended_master_secret_sha384"
     module: oxicrypt
-    description: "The TLS 1.2 extended master secret with HMAC-SHA-384 (RFC 7627 §4), from the pre-master secret and the SHA-384 session hash; gated on the service TLS 1.2 KDF (HMAC-SHA-384); calls oxi_tls12_extended_master_secret_sha384."
+    description: "The TLS 1.2 extended master secret with HMAC-SHA-384 (RFC 7627 §4), from the pre-master secret, a finite-field Diffie-Hellman one without its leading zero bytes (RFC 5246 §8.1.2) and an ECDH one whole (RFC 8422 §5.10), and the SHA-384 session hash; gated on the service TLS 1.2 KDF (HMAC-SHA-384); calls oxi_tls12_extended_master_secret_sha384."
     signature: "pub fn Module::tls12_extended_master_secret_sha384(self, pre_master_secret: &[u8], session_hash: &[u8; 48]) -> Result<Tls12MasterSecret, Error>"
     returns:
       type: "Result<Tls12MasterSecret, Error>"
@@ -33497,7 +33527,7 @@ functions:
 
   - name: "Module::tls12_extended_master_secret_sha512"
     module: oxicrypt
-    description: "The TLS 1.2 extended master secret with HMAC-SHA-512 (RFC 7627 §4), from the pre-master secret and the SHA-512 session hash; gated on the service TLS 1.2 KDF (HMAC-SHA-512); calls oxi_tls12_extended_master_secret_sha512."
+    description: "The TLS 1.2 extended master secret with HMAC-SHA-512 (RFC 7627 §4), from the pre-master secret, a finite-field Diffie-Hellman one without its leading zero bytes (RFC 5246 §8.1.2) and an ECDH one whole (RFC 8422 §5.10), and the SHA-512 session hash; gated on the service TLS 1.2 KDF (HMAC-SHA-512); calls oxi_tls12_extended_master_secret_sha512."
     signature: "pub fn Module::tls12_extended_master_secret_sha512(self, pre_master_secret: &[u8], session_hash: &[u8; 64]) -> Result<Tls12MasterSecret, Error>"
     returns:
       type: "Result<Tls12MasterSecret, Error>"
@@ -36649,9 +36679,9 @@ error_types:
           corrupted or the algorithm implementation has a bug.
           Restart the process.
       - name: ConditionalTestFailed
-        description: A pairwise consistency test failed during key construction.
-        recoverable: true
-        user_action: Retry key generation with fresh entropy.
+        description: A conditional self-test failed during operation, either a pairwise consistency test or the validation of a new ECDH public key; the module is in its error state.
+        recoverable: false
+        user_action: Discard any output, stop using the module and restart the process.
       - name: IntegrityNotAttested
         description: Initialisation was attempted with an empty integrity group, leaving the module in the terminal IntegrityUnverified state.
         recoverable: false
@@ -36845,7 +36875,7 @@ error_types:
           release artifact.
       - name: ConditionalTestFailed
         value: 3
-        description: A pairwise consistency test failed during operation; the module is in its error state.
+        description: A conditional self-test failed during operation, either a pairwise consistency test or the validation of a new ECDH public key; the module is in its error state.
         recoverable: false
         user_action: Discard any output, stop using the module and restart the process.
       - name: AlreadyInitialized
@@ -36855,7 +36885,7 @@ error_types:
         user_action: Remove the duplicate call; the first init's outcome is authoritative and no state changed.
       - name: InvalidInput
         value: 5
-        description: "An input was refused before any cryptographic result: a value outside its domain, such as an out-of-range scalar, a point not on the curve or an ECDSA signature whose r or s is out of range, overlapping buffers, a range past the end of the address space, a length above SIZE_MAX / 2, a key handle of another mode, a hash, HMAC or SHAKE handle of another type, a finalized one, or one in use at a fork, an HMAC key under 14 or over 65,536 bytes, a mac_len of oxi_hmac_verify that is not the MAC length, a SHA-2 message past its length bound, a DRBG handle inherited across fork, in an oxi_aes_*_key_new* function a key length other than 16, 24 or 32 (for AES-XTS other than 32 or 64), a tag length, MAC length, data unit length, count or limit out of range, or an AES-XTS key whose two halves are equal, a TLS record key of other than 16 or 32 bytes, one that another process built or that was built for the other direction, a content type of 0 to seal under TLS 1.3, a TLS 1.3 record that verifies and holds no content type, which closes the key, or, in the hash, HMAC, SHAKE and AES functions, for the message of the ECDSA verification functions and for the optional inputs of the DRBG functions, a NULL pointer with a non-zero length where the pointer may be NULL with a length of 0."
+        description: "An input was refused before any cryptographic result: a value outside its domain, such as an out-of-range scalar, a point not on the curve or an ECDSA signature whose r or s is out of range, an RSA public key with an invalid modulus or exponent, an RSA signature not below the modulus, overlapping buffers, a range past the end of the address space, a length above SIZE_MAX / 2, a key handle of another mode, an ECDH key, hash, HMAC or SHAKE handle of another type, a finalized one, or one in use at a fork, an HMAC key under 14 or over 65,536 bytes, a mac_len of oxi_hmac_verify that is not the MAC length, a SHA-2 message past its length bound, a DRBG handle inherited across fork, in an oxi_aes_*_key_new* function a key length other than 16, 24 or 32 (for AES-XTS other than 32 or 64), a tag length, MAC length, data unit length, count or limit out of range, or an AES-XTS key whose two halves are equal, a TLS record key of other than 16 or 32 bytes, one that another process built or that was built for the other direction, a content type of 0 to seal under TLS 1.3, a TLS 1.3 record that verifies and holds no content type, which closes the key, or, in the hash, HMAC, SHAKE and AES functions, for the message of the ECDSA and RSA verification functions and for the optional inputs of the DRBG functions, a NULL pointer with a non-zero length where the pointer may be NULL with a length of 0."
         recoverable: true
         user_action: Check the encoding and length of each input against the function's parameter constraints; this is raised before any cryptographic comparison. Re-instantiate an inherited DRBG handle in the child.
       - name: AlgorithmRestricted
@@ -36880,7 +36910,7 @@ error_types:
         user_action: Not returned through the C interface. The oxicrypt_drbg testing interface returns it from generate on an instance instantiated with a caller-supplied entropy input; reseed that instance through the same interface.
       - name: NullPointer
         value: 10
-        description: A required pointer was NULL, or a NULL pointer came with a non-zero length, for which the hash, HMAC, SHAKE and AES functions, the ECDSA verification functions for the message, and the DRBG functions for their optional inputs, return InvalidInput instead.
+        description: A required pointer was NULL, or a NULL pointer came with a non-zero length, for which the hash, HMAC, SHAKE and AES functions, the ECDSA and RSA verification functions for the message, and the DRBG functions for their optional inputs, return InvalidInput instead.
         recoverable: true
         user_action: Pass a valid pointer for every parameter the signature does not document as optional.
       - name: BufferTooSmall

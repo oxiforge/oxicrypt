@@ -74,7 +74,8 @@ pub enum OxiResult {
     NotOperational = 1,
     /// Power-up self-test failed during init. Module is in terminal `Error` state.
     SelfTestFailed = 2,
-    /// A pairwise consistency test failed during operation. The module is in its error state.
+    /// A conditional self-test failed during operation: a pairwise consistency test, or the
+    /// validation of a new ECDH public key. The module is in its error state.
     ConditionalTestFailed = 3,
     /// Reserved for a repeated initialisation. No function of this ABI returns it: a repeated
     /// `oxi_init` returns `Ok = 0` while the module is operational and `NotOperational = 1`
@@ -139,7 +140,8 @@ pub enum OxiResult {
     /// `out_cap` is below the wrapped length or, once the key has verified, below the unwrapped
     /// length. For `oxi_hash_finalize` and `oxi_hmac_finalize`, `out_cap` is below the length of
     /// the digest or MAC. For a TLS record seal, `record_cap` is below the length of the record,
-    /// and for an open, `content_cap` is below that of the decrypted body. Nothing is written.
+    /// and for an open, `content_cap` is below that of the decrypted body. Nothing is written to
+    /// that buffer; `oxi_integrity_status_detail` still writes the size it needs to `*written`.
     BufferTooSmall = 11,
     /// Output bound exceeded. It is returned for:
     ///

@@ -666,7 +666,9 @@ assert_eq!(z_alice, z_bob);
 
 `Z` is the raw shared secret — feed it into a KDF such as the one-call
 HKDF, `HkdfSha384::derive` (SP 800-56C Rev. 2 §5.1), before using it as
-keying material.
+keying material. HKDF takes all 384 bytes. TLS 1.2 takes, as its
+pre-master secret, `Z` without its leading zero bytes: strip them before
+you pass it to `tls12_extended_master_secret` (RFC 5246 §8.1.2).
 
 ## ML-KEM (post-quantum key encapsulation, FIPS 203)
 

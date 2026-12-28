@@ -5,10 +5,11 @@
 //! ones present and no caller-seeded one; the AES functions: the per-mode
 //! key handle ones present and none of the `oxi_aes256_` family; the functions
 //! of the TLS record keys, each one named by the safe layer and in the
-//! crate's list of wrapped functions; the ECDH, ECDSA and RSA functions, each
-//! one wrapped or on a list of those that are not; the ML-DSA and ML-KEM functions, each
-//! one named by the safe layer; and the ABI number the crate is built
-//! against.
+//! crate's list of wrapped functions; the digest, HMAC and SHAKE functions,
+//! each one declared and named by the safe layer; the ECDH, ECDSA and RSA
+//! functions, each one wrapped or on a list of those that are not; the ML-DSA
+//! and ML-KEM functions, each one named by the safe layer; and the ABI number
+//! the crate is built against.
 
 #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
@@ -518,7 +519,8 @@ fn the_tls_record_functions_are_wrapped() {
 
 /// The functions of ECDH and ECDSA on P-256 and P-384 that have no wrapper,
 /// per curve, with `NNN` for the curve: those that refuse every call or are
-/// deprecated, then those of the ECDSA private key.
+/// deprecated, then those of the ECDSA private key but its signing function,
+/// whose name also has the hash.
 const EC_NOT_WRAPPED: [&str; 7] = [
     "oxi_ecdh_NNN_compute_shared_secret",
     "oxi_ecdh_NNN_generate_keypair",

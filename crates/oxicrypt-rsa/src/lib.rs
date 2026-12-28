@@ -21,6 +21,34 @@
 //! | RSASSA-PSS sign, SHA-256, MGF1    | FIPS 186-5 §5.4 / RFC 8017 §8.1 | [`RsaPrivateKey2048::sign_pss_sha256_with_salt`] and [`RsaPrivateKey2048::sign_pss_sha256`] |
 //! | RSA key generation                | FIPS 186-5 §A.1.3 / §B.3.1      | [`RsaPrivateKey2048::generate`] |
 //! | RSA CRT sign w/ Bellcore check    | FIPS 186-5 §5.4                 | [`RsaPrivateKey2048::from_components_crt`] |
+//! | RSAES-OAEP encrypt and decrypt, SHA-256 | SP 800-56Br2 / RFC 8017 §7.1 | [`rsa_oaep_encrypt_2048_sha256`], [`RsaPrivateKey2048::decrypt_oaep_sha256`] |
+//!
+//! The signing, key generation and OAEP rows are for 2048 bits. Those for
+//! 3072 and 4096 bits are in [`rsa3072`] and [`rsa4096`].
+//!
+//! ```rust
+//! # fn sign_and_verify(n_bytes: [u8; 256], d_bytes: [u8; 256]) -> Result<(), oxicrypt_module::Error> {
+//! use oxicrypt_rsa::{RsaHash, RsaPrivateKey2048, SignatureError, pkcs1_v15_verify_2048};
+//!
+//! // Import a key (runs pairwise consistency test on construction)
+//! let key = RsaPrivateKey2048::from_components(&n_bytes, 65537, &d_bytes)?;
+//!
+//! // Sign with PKCS#1 v1.5
+//! let signature = key.sign_pkcs1_v15_sha256(b"message to sign")?;  // [u8; 256]
+//!
+//! // Verify (standalone function, only needs public key)
+//! let (n, e) = (key.modulus_bytes()?, key.public_exponent()?);
+//! match pkcs1_v15_verify_2048(RsaHash::Sha256, n, e, b"message to sign", &signature) {
+//!     Ok(()) => { /* the signature is valid */ }
+//!     Err(SignatureError::Mismatch) => { /* reject the message */ }
+//!     // The module refused the call: InvalidInput for an invalid modulus or
+//!     // exponent or a signature not below the modulus, NotOperational after a
+//!     // failure. Reject the message here too.
+//!     Err(e) => { /* reject the message and report e */ }
+//! }
+//! # Ok(())
+//! # }
+//! ```
 //!
 //! A verification takes the hash as an [`RsaHash`], and each scheme, size
 //! and hash is a service of its own. It returns `Ok(())` for a valid
@@ -29,11 +57,11 @@
 //! even `e` or an `e` of at most 2^16. PSS verification accepts a salt of
 //! exactly the hash's length.
 //!
-//! PSS signing uses MGF1-SHA-256 with `sLen = hLen = 32` and
-//! `emBits = 2047` per FIPS 186-5 §5.4 and RFC 8017 §9.1. The PSS
-//! sign surface is duplicated: a caller-supplied-salt form (used
-//! by the power-up KAT and by deterministic-reproducibility tests)
-//! and a DRBG-backed form that samples a fresh salt per call.
+//! PSS signing uses MGF1-SHA-256 with `sLen = hLen = 32`, and `emBits` is
+//! one less than the modulus size (2047, 3071 or 4095), per FIPS 186-5
+//! §5.4 and RFC 8017 §9.1. A private-key handle signs in two forms: with a
+//! salt that the caller supplies, so that a test can pin the signature, and
+//! with a fresh salt drawn from a random bit generator.
 //!
 //! # FIPS 186-5 §5.1 modulus size
 //!
@@ -143,12 +171,12 @@
 //!
 //! # Sensitive security parameters (SSPs)
 //!
-//! - **Public key components** (`n`, `e`) — public, not SSPs.
-//! - **Private exponent** (`d`) — CSP. Held inside
-//!   [`RsaPrivateKey2048`] as a fixed-width byte array; the
-//!   constant-time Montgomery ladder in
-//!   [`mont2048::MontCtx2048::pow_secret`] is the only path that
-//!   ever observes it during signing.
+//! - **Public key components** (`n`, `e`) — public security parameters
+//!   (PSPs).
+//! - **Private exponent** (`d`) — CSP. Held inside the private-key handle
+//!   of each size as a fixed-width byte array. An operation that uses it
+//!   compares it with `n`, then raises to it on the Montgomery ladder of
+//!   that size, such as [`mont2048::MontCtx2048::pow_secret`].
 //! - **Prime factors and CRT components** (`p`, `q`, `dP`, `dQ`,
 //!   `qInv`) — CSPs. Retained inside the private-key handle when
 //!   the key is built through [`RsaPrivateKey2048::generate`] or
@@ -345,8 +373,8 @@ pub(crate) const RSA_PCT_REASON: &str = "RSA pairwise consistency";
 // ------------------------------------------------------------------
 
 /// RSASSA-PKCS1-v1_5 verify for RSA-2048 / SHA-256, skipping the
-/// operational and profile gates and the check on `e`. Intended for power-up
-/// KAT use only; production callers use [`pkcs1_v15_verify_2048`].
+/// operational and profile gates and the check on `e`. For the power-up
+/// self-test and test tools; a service call is [`pkcs1_v15_verify_2048`].
 ///
 /// Returns `true` iff:
 ///   * `n` is a valid 2048-bit odd integer with the top bit set
@@ -418,12 +446,13 @@ fn rsa_pkcs1_v15_verify_2048_sha256_internal_unguarded(
 // ------------------------------------------------------------------
 
 /// RSASSA-PKCS1-v1_5 sign for RSA-2048 / SHA-256, skipping the operational
-/// and profile gates and the pairwise consistency test. Intended for
-/// power-up KAT use only.
+/// and profile gates and the pairwise consistency test. For the power-up
+/// self-test and test tools.
 ///
 /// Returns [`Error::InvalidInput`] if `n` is not a valid 2048-bit modulus accepted by
 /// [`MontCtx2048::new`], if `d >= n` (which would let the ladder
-/// silently wrap), or if the EMSA encoding step fails (it cannot
+/// silently wrap), if the message is longer than SHA-256 accepts, or
+/// if the EMSA encoding step fails (it cannot
 /// fail for an RSA-2048 SHA-256 configuration; the error is
 /// propagated for symmetry with the verify path).
 ///
@@ -473,17 +502,18 @@ fn rsa_pkcs1_v15_sign_2048_sha256_internal_unguarded(
 }
 
 // ------------------------------------------------------------------
-// Core PSS primitives (no operational gate)
+// Core PSS sign primitive (no operational gate)
 // ------------------------------------------------------------------
 
 /// RSASSA-PSS sign for RSA-2048 / SHA-256 with `sLen = hLen = 32`,
-/// skipping the operational and profile gates. Intended for power-up KAT
-/// and for the gated public API wrappers.
+/// skipping the operational and profile gates. For the power-up self-test
+/// and test tools.
 ///
 /// The caller supplies the salt. The KAT path passes a pinned salt;
 /// production callers supply fresh randomness. Returns [`Error::InvalidInput`] for the
-/// same structural reasons as [`rsa_pkcs1_v15_sign_2048_sha256_internal`]
-/// (bad modulus, `d ≥ n`, or EMSA-PSS encode failure, which again
+/// same reasons as [`rsa_pkcs1_v15_sign_2048_sha256_internal`]
+/// (bad modulus, `d ≥ n`, a message longer than SHA-256 accepts, or
+/// EMSA-PSS encode failure, which again
 /// cannot happen for the pinned parameter triple but is plumbed for
 /// symmetry).
 ///
@@ -706,9 +736,11 @@ fn rsa_crt_2048_private_exp_internal(
 
 /// RSASSA-PKCS1-v1_5 sign for RSA-2048 / SHA-256 via the CRT path
 /// with Bellcore verify-after-sign. Skips the operational and profile
-/// gates; intended for internal use by
-/// [`RsaPrivateKey2048::sign_pkcs1_v15_sha256`] when CRT components
-/// are available.
+/// gates; the service is [`RsaPrivateKey2048::sign_pkcs1_v15_sha256`].
+///
+/// Returns [`Error::InvalidInput`] if a key component is refused, the
+/// signature does not verify under `(n, e)`, or the message is longer than
+/// SHA-256 accepts.
 ///
 /// Returns [`Error::NotOperational`] unless
 /// [`oxicrypt_module::require_self_test_started`] admits the call: in
@@ -762,6 +794,10 @@ fn rsa_pkcs1_v15_sign_2048_sha256_crt_internal_unguarded(
 
 /// RSASSA-PSS sign for RSA-2048 / SHA-256 via the CRT path with
 /// Bellcore verify-after-sign. Skips the operational and profile gates.
+///
+/// Returns [`Error::InvalidInput`] if a key component is refused, the
+/// signature does not verify under `(n, e)`, or the message is longer than
+/// SHA-256 accepts.
 ///
 /// Returns [`Error::NotOperational`] unless
 /// [`oxicrypt_module::require_self_test_started`] admits the call: in
@@ -822,10 +858,9 @@ fn rsa_pss_sign_2048_sha256_crt_internal_unguarded(
 /// RSAES-OAEP encrypt for RSA-2048 / SHA-256 with a caller-supplied
 /// OAEP seed, skipping the operational and profile gates.
 ///
-/// The caller owns the randomness contract: in production callers the
-/// seed must be a fresh `hLen`-byte draw from an approved DRBG; in
-/// KAT and test harnesses a pinned seed is passed so the encryption
-/// output is byte-reproducible. The encode→integer conversion always
+/// The caller owns the randomness contract: the seed of a production call
+/// must be a fresh `hLen`-byte draw from an approved DRBG. A test pins it,
+/// so that the output is reproducible. The encode→integer conversion always
 /// yields `m < n` because `EM[0] = 0x00`, so `m < 2^2040 < n`.
 ///
 /// Returns [`Error::InvalidInput`] if the modulus is not a strict 2048-bit odd integer,
@@ -874,7 +909,7 @@ fn rsa_oaep_encrypt_2048_sha256_internal_unguarded(
 }
 
 // ------------------------------------------------------------------
-// Raw RSA Decryption Primitive — RSADP (SP 800-56Br2 §7.1.2)
+// Private-key operations, OAEP decryption, PSS verification
 // ------------------------------------------------------------------
 
 /// Raw RSA Decryption Primitive (RSADP) for 2048-bit keys via the
@@ -1121,23 +1156,18 @@ fn sp800_56br2_range_check(c: &U2048, n: &U2048) -> bool {
 /// RSAES-OAEP decrypt for RSA-2048 / SHA-256 via the **non-CRT**
 /// private-exponent path, skipping the operational and profile gates.
 ///
-/// Used by [`RsaPrivateKey2048::decrypt_oaep_sha256`] when the private
-/// key handle was built via [`RsaPrivateKey2048::from_components`]
-/// (no CRT material). Writes the recovered plaintext into `out` and
-/// returns `Ok(mLen)` on success and [`Error::InvalidInput`] on any
-/// failure of the input.
+/// The service is [`RsaPrivateKey2048::decrypt_oaep_sha256`], which runs
+/// the same body for a handle with no CRT components. Writes the
+/// recovered plaintext into `out` and returns `Ok(mLen)` on success and
+/// [`Error::InvalidInput`] on any failure of the input.
 ///
 /// Every failure mode collapses to `InvalidInput`, whichever check
 /// failed — this is the crate-side half of the Manger-resistance
 /// contract; the OAEP decoder handles the per-byte half, whose timing is
 /// unproven (see [`oaep`]).
 ///
-/// Unlike the CRT path, there is no Bellcore verify-after-decrypt
-/// here: with only a single 2048-bit ladder there is no CRT halves to
-/// disagree on, so a single injected fault simply yields a wrong
-/// plaintext that fails the OAEP structural checks and is rejected by
-/// the decoder. There is no routine that leaks `p` or `q` from a
-/// non-CRT fault.
+/// No fault check runs on this path. The Bellcore check guards the CRT
+/// recombination, which this path does not use.
 ///
 /// Returns [`Error::NotOperational`] unless the module is `Operational`,
 /// or is in `SelfTest` on the thread running the power-up self-tests.
@@ -1172,8 +1202,8 @@ fn rsa_oaep_decrypt_2048_sha256_nocrt_internal_unguarded(
         return Ok(None);
     }
 
-    // §7.1.2 step 1 length check is implicit in the fixed array size.
-    // §5.1.2 RSADP step 1: c ∈ [0, n − 1].
+    // RFC 8017 §7.1.2 step 1: the array size fixes the length.
+    // RFC 8017 §5.1.2 step 1: c ∈ [0, n − 1].
     let c = U2048::from_be_bytes(ct);
     if c.ct_lt(&ctx_n.n) != 1 {
         return Ok(None);
@@ -1248,8 +1278,8 @@ fn rsa_oaep_decrypt_2048_sha256_crt_internal_unguarded(
 }
 
 /// RSASSA-PSS verify for RSA-2048 / SHA-256, skipping the operational and
-/// profile gates and the check on `e`. Intended for power-up KAT use only;
-/// production callers use [`pss_verify_2048`].
+/// profile gates and the check on `e`. For the power-up self-test and test
+/// tools; a service call is [`pss_verify_2048`].
 ///
 /// Returns [`Error::NotOperational`] unless
 /// [`oxicrypt_module::require_self_test_started`] admits the call: in
@@ -1477,10 +1507,10 @@ impl RsaPrivateKey2048 {
     /// Build a validated CRT-form private-key handle from the raw
     /// `(n, e, d, p, q, dP, dQ, qInv)` components.
     ///
-    /// The pairwise consistency test runs on the CRT sign path (with
-    /// Bellcore verify-after-sign) so that a handle returned from
-    /// this constructor produces signatures along the same path that
-    /// production calls use.
+    /// The pairwise consistency test signs on the CRT path, with the Bellcore
+    /// check, and verifies under `(n, e)`. It does not use `d`, so a `d` that
+    /// does not match the other components is accepted.
+    /// [`Self::sign_pss_sha256`] signs with `d`.
     ///
     /// # Errors
     ///
@@ -1594,11 +1624,10 @@ impl RsaPrivateKey2048 {
     /// Returns [`Error::NotOperational`] if the FIPS module is no
     /// longer operational at call time,
     /// [`Error::AlgorithmRestricted`] when the active profile does not
-    /// admit the service, or [`Error::InvalidInput`] if
-    /// the internal sign primitive rejects the pinned modulus or the
-    /// pinned private exponent (which should never happen for a
-    /// handle successfully returned from [`Self::from_components`] —
-    /// if it does, the module is corrupted).
+    /// admit the service, or [`Error::InvalidInput`] if the handle's key is
+    /// refused, if, for a handle with CRT components, the signature does not
+    /// verify under the public key, or if the message is longer than SHA-256
+    /// accepts.
     pub fn sign_pkcs1_v15_sha256(
         &self,
         msg: &[u8],
@@ -1639,8 +1668,10 @@ impl RsaPrivateKey2048 {
     /// Returns [`Error::NotOperational`] if the FIPS module is no
     /// longer operational at call time,
     /// [`Error::AlgorithmRestricted`] when the active profile does not
-    /// admit the service, or [`Error::InvalidInput`] if
-    /// the internal primitive rejects the pinned key material.
+    /// admit the service, or [`Error::InvalidInput`] if the handle's key is
+    /// refused, if, for a handle with CRT components, the signature does not
+    /// verify under the public key, or if the message is longer than SHA-256
+    /// accepts.
     pub fn sign_pss_sha256_with_salt(
         &self,
         msg: &[u8],
@@ -1688,7 +1719,7 @@ impl RsaPrivateKey2048 {
     /// random bit generator reports less than
     /// [`RSA_2048_RBG_STRENGTH_BITS`], [`Error::Rbg`] if the random bit
     /// generator produces no output, or [`Error::InvalidInput`] if the
-    /// internal primitive rejects the pinned key material.
+    /// handle's key is refused or the message is longer than SHA-256 accepts.
     pub fn sign_pss_sha256<R: Rbg>(
         &self,
         drbg: &mut R,
@@ -1853,8 +1884,7 @@ impl RsaPrivateKey2048 {
 // Pinned KAT material
 // ------------------------------------------------------------------
 
-/// Pinned RSA-2048 public modulus used by the power-up KAT. Generated
-/// deterministically from a fixed PRNG seed.
+/// Pinned RSA-2048 public modulus used by the power-up KAT.
 const KAT_N_BYTES: [u8; 256] = [
     0xb1, 0xb2, 0x5f, 0x95, 0x6b, 0xa0, 0x4b, 0x22, 0xdf, 0x1c, 0x8b, 0x1f, 0xee, 0x4a, 0x47, 0x28,
     0x48, 0x92, 0xac, 0x1a, 0xe1, 0x6b, 0x62, 0x05, 0xba, 0x30, 0x2c, 0xdf, 0x03, 0x32, 0x43, 0xf3,
@@ -1905,7 +1935,8 @@ const KAT_D_BYTES: [u8; 256] = [
 /// Message covered by the KAT signature.
 const KAT_MSG: &[u8] = b"oxicrypt FIPS RSA-2048 PKCS1v15 SHA-256 power-up KAT";
 
-/// Pinned RSASSA-PKCS1-v1_5 signature of `KAT_MSG` under `(KAT_N, KAT_E)`.
+/// Pinned RSASSA-PKCS1-v1_5 signature of `KAT_MSG` under
+/// `(KAT_N_BYTES, KAT_E)`.
 const KAT_SIG_BYTES: [u8; 256] = [
     0x0c, 0x36, 0x21, 0xa1, 0xe3, 0x34, 0x68, 0x22, 0xad, 0x74, 0x82, 0x25, 0x5d, 0xf3, 0x48, 0x92,
     0x95, 0x3d, 0x4b, 0x49, 0x55, 0xf4, 0x23, 0x6f, 0x58, 0x63, 0xbe, 0x65, 0xea, 0x63, 0xa2, 0xe8,
@@ -1925,10 +1956,7 @@ const KAT_SIG_BYTES: [u8; 256] = [
     0x2c, 0xff, 0x08, 0x7b, 0x87, 0x5c, 0x66, 0x12, 0xd7, 0x41, 0x44, 0xc8, 0x81, 0xb8, 0x7f, 0xf3,
 ];
 
-/// Pinned PSS salt used by the power-up KAT, 32 bytes
-/// (`sLen = hLen`). The value itself is not secret — it is the fresh
-/// salt a correctly-implemented PSS signer would have sampled on the
-/// one invocation that produced `KAT_PSS_SIG_BYTES`.
+/// Pinned PSS salt used by the power-up KAT, 32 bytes (`sLen = hLen`).
 const KAT_PSS_SALT: [u8; 32] = [
     0x2f, 0x2f, 0x43, 0x3a, 0xbc, 0x18, 0x81, 0x24, 0x32, 0xdd, 0x17, 0xa9, 0x40, 0xb3, 0x88, 0xb6,
     0x39, 0x3b, 0x39, 0x98, 0x63, 0x5e, 0xce, 0x23, 0x89, 0xca, 0xf0, 0x7d, 0x34, 0x78, 0xb7, 0x27,
@@ -1937,8 +1965,8 @@ const KAT_PSS_SALT: [u8; 32] = [
 /// Message covered by the PSS KAT signature.
 const KAT_PSS_MSG: &[u8] = b"oxicrypt FIPS RSA-2048 PSS SHA-256 power-up KAT";
 
-/// Pinned RSASSA-PSS signature of `KAT_PSS_MSG` under `(KAT_N, KAT_D)`
-/// with salt `KAT_PSS_SALT`.
+/// Pinned RSASSA-PSS signature of `KAT_PSS_MSG` under
+/// `(KAT_N_BYTES, KAT_D_BYTES)` with salt `KAT_PSS_SALT`.
 const KAT_PSS_SIG_BYTES: [u8; 256] = [
     0x16, 0x34, 0x9a, 0x8e, 0x49, 0xe8, 0x31, 0x66, 0x86, 0xf1, 0xf1, 0xa0, 0x92, 0x2f, 0xa0, 0x8f,
     0xb8, 0x52, 0x73, 0x08, 0xa1, 0x4b, 0x99, 0xa5, 0xb5, 0xb7, 0xcb, 0x7f, 0xc1, 0xce, 0x65, 0x7d,
@@ -1978,6 +2006,10 @@ const KAT_PSS_SIG_BYTES: [u8; 256] = [
 ///    EMSA-PSS-VERIFY and the public-exponent ladder.
 /// 7. PSS tamper-rejection: the signature with one byte flipped is
 ///    rejected.
+///
+/// # Errors
+///
+/// Returns [`SelfTestFailure`] at the first step that fails.
 pub fn self_test() -> Result<(), SelfTestFailure> {
     if !rsa_pkcs1_v15_verify_2048_sha256_internal(&KAT_N_BYTES, KAT_E, KAT_MSG, &KAT_SIG_BYTES)
         .map_err(|_| SelfTestFailure)?
@@ -2597,10 +2629,8 @@ mod tests {
         assert_eq!(&out[..mlen], msg);
     }
 
-    /// CRT and non-CRT decrypt paths recover the same plaintext
-    /// from the same ciphertext. Proves the `rsa_crt_2048_private_exp_internal`
-    /// shared core is byte-exact equivalent to the direct
-    /// `mont2048::pow_secret` ladder on decrypt too.
+    /// CRT and non-CRT decrypt paths recover the same plaintext from one
+    /// ciphertext.
     #[test]
     fn oaep_crt_and_nocrt_agree_on_decryption() {
         let _ = init_with_tests(&[KatEntry {
@@ -2644,9 +2674,7 @@ mod tests {
         assert_eq!(&out_crt[..mlen_crt], msg);
     }
 
-    /// Flipping a bit in `dP` on a CRT handle causes the Bellcore
-    /// verify-after-decrypt to fail, matching the analogous sign-path test
-    /// for sign. Proves the CRT decrypt path is fault-protected.
+    /// Flipping a bit in `dP` makes the Bellcore verify-after-decrypt fail.
     #[test]
     fn oaep_bellcore_rejects_tampered_dp() {
         let _ = init_with_tests(&[KatEntry {
@@ -2669,9 +2697,8 @@ mod tests {
         )
         .unwrap();
 
-        // Tamper `dP` on a clone of the CRT material and build a
-        // handle via the direct internal to avoid the PCT rejecting
-        // at construction time.
+        // The changed `dP` goes to the internal function, because the
+        // constructor's pairwise consistency test would refuse it.
         let crt = sk.crt.as_ref().unwrap();
         let mut bad_dp = crt.dp_bytes;
         bad_dp[0] ^= 0x01;

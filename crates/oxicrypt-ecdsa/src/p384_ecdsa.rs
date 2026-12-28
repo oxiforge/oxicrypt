@@ -413,9 +413,9 @@ pub fn verify(
 // Helpers
 // ------------------------------------------------------------------
 
-/// Hash `msg` with SHA-384 and reduce the 48-byte digest mod `n`.
-/// For P-384 the digest width (384) matches the field width, so
-/// FIPS 186-5 §6.4.1's left-truncation step is a no-op.
+/// Hash `msg` with SHA-384 and reduce the 48-byte digest mod `n`. The
+/// digest and `n` are both 384 bits long, so FIPS 186-5 §6.4.1 step 2a
+/// truncates nothing.
 fn hash_message_to_scalar(msg: &[u8]) -> Result<Scalar384, Error> {
     let mut h = Sha384::new_internal()?;
     h.update(msg);
@@ -494,8 +494,10 @@ impl EcdsaP384PrivateKey {
     /// # Errors
     ///
     /// Returns [`Error::NotOperational`] if the module is not
-    /// operational, [`Error::RbgTooWeak`] before any draw if `drbg`
-    /// reports less than [`crate::p384_keygen::RBG_STRENGTH_BITS`],
+    /// operational, [`Error::AlgorithmRestricted`] when the active profile
+    /// does not admit P-384 key generation, [`Error::RbgTooWeak`] before any
+    /// draw if `drbg` reports less than
+    /// [`crate::p384_keygen::RBG_STRENGTH_BITS`],
     /// [`Error::Rbg`] if it produces no output, or 64 outputs in a row
     /// that the sampler of the nonce rejects, or
     /// [`Error::InvalidInput`] if `d` is out of range or the PCT fails.
@@ -514,8 +516,10 @@ impl EcdsaP384PrivateKey {
     /// # Errors
     ///
     /// Returns [`Error::NotOperational`] if the module is not
-    /// operational, [`Error::RbgTooWeak`] before any draw if `drbg`
-    /// reports less than [`crate::p384_keygen::RBG_STRENGTH_BITS`],
+    /// operational, [`Error::AlgorithmRestricted`] when the active profile
+    /// does not admit P-384 key generation, [`Error::RbgTooWeak`] before any
+    /// draw if `drbg` reports less than
+    /// [`crate::p384_keygen::RBG_STRENGTH_BITS`],
     /// [`Error::Rbg`] if it produces no output, or 64 outputs in a row
     /// that the sampler rejects, or [`Error::ConditionalTestFailed`]
     /// with the reason `ECDSA P-384 pairwise consistency` if the pairwise
@@ -539,8 +543,9 @@ impl EcdsaP384PrivateKey {
     /// # Errors
     ///
     /// Returns [`Error::NotOperational`] if the module is not
-    /// operational, [`Error::RbgTooWeak`] before any draw if `drbg`
-    /// reports less than [`crate::p384_keygen::RBG_STRENGTH_BITS`],
+    /// operational, [`Error::AlgorithmRestricted`] when the active profile
+    /// does not admit P-384 signing, [`Error::RbgTooWeak`] before any draw if
+    /// `drbg` reports less than [`crate::p384_keygen::RBG_STRENGTH_BITS`],
     /// [`Error::Rbg`] if it produces no output, or 64 outputs in a row
     /// that the sampler rejects, or [`Error::InvalidInput`] if no `k`
     /// within the retry cap gives a non-zero `r` and `s`.
@@ -728,6 +733,12 @@ const KAT_SIGNATURE: [u8; 96] = [
 ];
 
 /// Power-up known-answer test for ECDSA P-384 / SHA-384.
+///
+/// # Errors
+///
+/// [`SelfTestFailure`] when an answer differs, the altered signature is not
+/// refused as a mismatch, or the module is neither `Operational` nor in
+/// `SelfTest` on this thread.
 pub fn self_test() -> Result<(), SelfTestFailure> {
     let pk = derive_public_key_guarded(&KAT_D).map_err(|_| SelfTestFailure)?;
     if pk != KAT_PUBLIC_KEY {

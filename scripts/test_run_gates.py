@@ -393,7 +393,7 @@ class Choice(unittest.TestCase):
             reached("crates/oxicrypt-lms/tests/data/new.json"),
             ["acvp-harness", "oxicrypt-bench", "oxicrypt-lms"],
         )
-        # No library, proof or fuzz target is built from it, and one Miri part is.
+        # No library, proof or fuzz target is built from it, and two Miri parts are.
         gates = chosen("crates/oxicrypt-aes/tests/new.rs")
         self.assertEqual(parts(gates, "miri"), {"aes", "records"})
         self.assertEqual(parts(gates, "kani") | parts(gates, "fuzz"), set())

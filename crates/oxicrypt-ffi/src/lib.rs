@@ -536,7 +536,8 @@ pub extern "C" fn oxi_init_accel(profile: c_int, acceleration: c_int) -> c_int {
 /// Query the active algorithm profile.
 ///
 /// Returns:
-/// - `0` — Unrestricted
+/// - `0` — Unrestricted, which is also the value before initialisation and
+///   once a failed one has returned
 /// - `1` — CNSA 2.0
 /// - `2` — CNSA 1.0
 /// - `3` — Migration (CNSA 1.0 + CNSA 2.0)
@@ -681,7 +682,8 @@ unsafe fn implementation_info_in(
 }
 
 /// Kani proofs of `oxi_implementation_info` and of the argument checks of the
-/// ECDSA and RSA verifications, run by `cargo kani -p oxicrypt-ffi`.
+/// ECDSA verifications, run by `cargo kani -p oxicrypt-ffi`. The proof for the
+/// RSA verifications is in `rsa.rs` and uses this module's check.
 #[cfg(kani)]
 pub(crate) mod proofs {
     use super::{R, oxi_implementation_info, signed_message_ranges};
@@ -895,15 +897,16 @@ pub extern "C" fn oxi_integrity_status() -> c_int {
 /// - [`OxiResult::BufferTooSmall`] — `out_len` is less than 32. Nothing is
 ///   written.
 /// - [`OxiResult::NotOperational`] — no fingerprint is known, and nothing
-///   is written. The integrity test has not read a key: `oxi_init` has not
-///   run it, its CAST failed first, the key record could not be read or
-///   is malformed, or the library embeds no key. `oxi_integrity_status`
-///   tells these apart (`NotRun`, `CastNotRun`, `Unreadable`,
-///   `SlotDamaged`, `NoVerifyKey`).
+///   is written. The integrity test has not read a key. `oxi_integrity_status`
+///   gives the reason: `NotRun` when no initialiser has reached the
+///   integrity test, for example because none has been called or an earlier
+///   self-test failed, `Unreadable` or `SlotDamaged` when the key record could not be
+///   read or is malformed, `NoVerifyKey` when the library embeds no key, and
+///   `Refused` when the module refused to hash the key.
 ///
 /// # Safety
 ///
-/// `out` must be valid for writes of `out_len` bytes.
+/// A non-NULL `out` must be valid for writes of `out_len` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_integrity_key_fingerprint(out: *mut u8, out_len: usize) -> c_int {
     if out.is_null() {
@@ -943,8 +946,8 @@ pub unsafe extern "C" fn oxi_integrity_key_fingerprint(out: *mut u8, out_len: us
 ///
 /// # Safety
 ///
-/// `out` must be valid for writes of `out_len` bytes and `written` for one
-/// `usize`.
+/// Each non-NULL pointer must be valid: `out` for writes of `out_len` bytes
+/// and `written` for the write of one `usize`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_integrity_status_detail(
     out: *mut u8,
@@ -1001,8 +1004,8 @@ pub unsafe extern "C" fn oxi_integrity_status_detail(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid. `public_key_out` must be a
-/// non-NULL writable pointer to ≥65 bytes.
+/// Each non-NULL pointer must be valid: `d_ptr` for reads of 32 bytes and
+/// `public_key_out` for writes of 65 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ecdsa_p256_derive_public_key(
     d_ptr: *const u8,
@@ -1064,7 +1067,7 @@ fn retired_sign_with_k<const N: usize>(
     ])
 }
 
-/// Retired: signs nothing. It took the private key and the per-message
+/// Retired: signs nothing. It takes the private key and the per-message
 /// secret `k` of an ECDSA P-256 signature from the caller.
 ///
 /// Returns the first of, in this order:
@@ -1207,8 +1210,8 @@ unsafe fn signed_message<'a, const K: usize, const S: usize>(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid. `public_key_out` must be a
-/// non-NULL writable pointer to ≥97 bytes.
+/// Each non-NULL pointer must be valid: `d_ptr` for reads of 48 bytes and
+/// `public_key_out` for writes of 97 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ecdsa_p384_derive_public_key(
     d_ptr: *const u8,
@@ -1238,7 +1241,7 @@ pub unsafe extern "C" fn oxi_ecdsa_p384_derive_public_key(
     R::Ok as c_int
 }
 
-/// Retired: signs nothing. It took the private key and the per-message
+/// Retired: signs nothing. It takes the private key and the per-message
 /// secret `k` of an ECDSA P-384 signature from the caller.
 ///
 /// Returns the first of, in this order:
@@ -1469,8 +1472,9 @@ unsafe fn hkdf_expand_symbol<const L: usize>(
 ///
 /// Gated on the service `TLS 1.3 KDF (HMAC-SHA-256)`, which every CNSA
 /// profile refuses, and `Migration` with them: HKDF over SHA-256 is refused
-/// under `Cnsa1`, `Cnsa2` and `Migration` in every form. Under those profiles
-/// the one-call HKDF they admit is [`oxi_hkdf_sha384`].
+/// under `Cnsa1`, `Cnsa2` and `Migration` in every form. All three admit the
+/// one-call [`oxi_hkdf_sha384`]; `Cnsa2` and `Migration` also admit
+/// [`oxi_hkdf_sha512`].
 ///
 /// Returns `Ok = 0` on success, otherwise the first of, in this order:
 /// - Each pointer, in parameter order: `NullPointer = 10` when `salt_ptr` or
@@ -1524,14 +1528,15 @@ pub unsafe extern "C" fn oxi_hkdf_sha256_extract(
 ///
 /// Gated on the service `TLS 1.3 KDF (HMAC-SHA-256)`, which every CNSA
 /// profile refuses, and `Migration` with them: HKDF over SHA-256 is refused
-/// under `Cnsa1`, `Cnsa2` and `Migration` in every form. Under those profiles
-/// the one-call HKDF they admit is [`oxi_hkdf_sha384`].
+/// under `Cnsa1`, `Cnsa2` and `Migration` in every form. All three admit the
+/// one-call [`oxi_hkdf_sha384`]; `Cnsa2` and `Migration` also admit
+/// [`oxi_hkdf_sha512`].
 ///
 /// Returns `Ok = 0` on success, otherwise the first of, in this order:
 /// - Each pointer, in parameter order: `NullPointer = 10` when `prk_ptr` is
 ///   NULL, or `info_ptr` or `okm_out` is NULL with a non-zero length;
 ///   `InvalidInput = 5` when its range runs past the top of the address
-///   space or `info_len` exceeds `SIZE_MAX / 2`.
+///   space or `info_len` or `okm_len` exceeds `SIZE_MAX / 2`.
 /// - `InvalidInput = 5`: `okm_out` shares a byte with `prk_ptr` or `info_ptr`.
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit
@@ -1645,7 +1650,7 @@ pub unsafe extern "C" fn oxi_hkdf_sha384_extract(
 /// - Each pointer, in parameter order: `NullPointer = 10` when `prk_ptr` is
 ///   NULL, or `info_ptr` or `okm_out` is NULL with a non-zero length;
 ///   `InvalidInput = 5` when its range runs past the top of the address
-///   space or `info_len` exceeds `SIZE_MAX / 2`.
+///   space or `info_len` or `okm_len` exceeds `SIZE_MAX / 2`.
 /// - `InvalidInput = 5`: `okm_out` shares a byte with `prk_ptr` or `info_ptr`.
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit
@@ -1741,8 +1746,9 @@ pub unsafe extern "C" fn oxi_hkdf_sha512_extract(
     {
         return e as c_int;
     }
-    // SAFETY: both inputs passed `span` above, so each is non-NULL for its
-    // non-zero length; each is valid for its length by contract.
+    // SAFETY: both inputs passed `span` and `disjoint` above, so each is
+    // non-NULL for its non-zero length and shares no byte with `prk_out`;
+    // each is valid for its length by contract.
     let (salt, ikm) = unsafe { (aes::input(salt_ptr, salt_len), aes::input(ikm_ptr, ikm_len)) };
     let salt = if salt.is_empty() { None } else { Some(salt) };
     #[allow(deprecated)]
@@ -1781,10 +1787,11 @@ fn deprecated_refusal(result: Result<(), oxicrypt_kdf::KdfError>) -> c_int {
 /// - Each pointer, in parameter order: `NullPointer = 10` when `prk_ptr` is
 ///   NULL, or `info_ptr` or `okm_out` is NULL with a non-zero length;
 ///   `InvalidInput = 5` when its range runs past the top of the address
-///   space or `info_len` exceeds `SIZE_MAX / 2`.
+///   space or `info_len` or `okm_len` exceeds `SIZE_MAX / 2`.
 /// - `InvalidInput = 5`: `okm_out` shares a byte with `prk_ptr` or `info_ptr`.
 /// - `NotOperational = 1`: the module is not operational.
-/// - `AlgorithmRestricted = 6`, under every profile, whatever `okm_len`.
+/// - `AlgorithmRestricted = 6`, under every profile, for every other
+///   `okm_len`.
 ///
 /// Every result leaves `okm_out` untouched and allocates nothing.
 /// That nothing is allocated is unproven: no test counts allocations in
@@ -1812,8 +1819,9 @@ pub unsafe extern "C" fn oxi_hkdf_sha512_expand(
     }) {
         return e as c_int;
     }
-    // SAFETY: both inputs passed `span` above, so each is non-NULL for its
-    // non-zero length; each is valid for its length by contract.
+    // SAFETY: both inputs passed `span` and `disjoint` above, so each is
+    // non-NULL for its non-zero length and shares no byte with `okm_out`;
+    // each is valid for its length by contract.
     let (prk, info) = unsafe { (aes::input(prk_ptr, 64), aes::input(info_ptr, info_len)) };
     let Ok(prk) = <&[u8; 64]>::try_from(prk) else {
         return R::Internal as c_int;
@@ -2752,6 +2760,11 @@ pub unsafe extern "C" fn oxi_kbkdf_double_pipeline_hmac_sha512(
 /// least 14; `session_hash`, 32 readable bytes, the SHA-256 hash of the
 /// handshake messages (RFC 7627 §3); `master_secret_out`, 48 writable bytes.
 ///
+/// After a finite-field Diffie-Hellman agreement, `pre_master_secret` is the
+/// shared secret without its leading zero bytes, which the caller strips
+/// (RFC 5246 §8.1.2). After ECDH it is the whole shared secret (RFC 8422
+/// §5.10).
+///
 /// Gated on the service `TLS 1.2 KDF (HMAC-SHA-256)`.
 ///
 /// Returns `Ok = 0` on success, otherwise the first of, in this order:
@@ -2777,9 +2790,10 @@ pub unsafe extern "C" fn oxi_kbkdf_double_pipeline_hmac_sha512(
 ///
 /// # Safety
 ///
-/// `session_hash` must point to exactly 32 readable bytes and
-/// `master_secret_out` to exactly 48 writable bytes: the function has no
-/// length to check them against, so this is the caller's obligation.
+/// `session_hash` must be NULL or point to exactly 32 readable bytes, and
+/// `master_secret_out` NULL or point to exactly 48 writable bytes: the
+/// function has no length to check them against, so this is the caller's
+/// obligation.
 /// `pre_master_secret` must be NULL or valid for reads of
 /// `pre_master_secret_len` bytes.
 #[unsafe(no_mangle)]
@@ -2809,6 +2823,11 @@ pub unsafe extern "C" fn oxi_tls12_extended_master_secret_sha256(
 /// least 14; `session_hash`, 48 readable bytes, the SHA-384 hash of the
 /// handshake messages (RFC 7627 §3); `master_secret_out`, 48 writable bytes.
 ///
+/// After a finite-field Diffie-Hellman agreement, `pre_master_secret` is the
+/// shared secret without its leading zero bytes, which the caller strips
+/// (RFC 5246 §8.1.2). After ECDH it is the whole shared secret (RFC 8422
+/// §5.10).
+///
 /// Gated on the service `TLS 1.2 KDF (HMAC-SHA-384)`.
 ///
 /// Returns `Ok = 0` on success, otherwise the first of, in this order:
@@ -2834,9 +2853,10 @@ pub unsafe extern "C" fn oxi_tls12_extended_master_secret_sha256(
 ///
 /// # Safety
 ///
-/// `session_hash` must point to exactly 48 readable bytes and
-/// `master_secret_out` to exactly 48 writable bytes: the function has no
-/// length to check them against, so this is the caller's obligation.
+/// `session_hash` must be NULL or point to exactly 48 readable bytes, and
+/// `master_secret_out` NULL or point to exactly 48 writable bytes: the
+/// function has no length to check them against, so this is the caller's
+/// obligation.
 /// `pre_master_secret` must be NULL or valid for reads of
 /// `pre_master_secret_len` bytes.
 #[unsafe(no_mangle)]
@@ -2866,6 +2886,11 @@ pub unsafe extern "C" fn oxi_tls12_extended_master_secret_sha384(
 /// least 14; `session_hash`, 64 readable bytes, the SHA-512 hash of the
 /// handshake messages (RFC 7627 §3); `master_secret_out`, 48 writable bytes.
 ///
+/// After a finite-field Diffie-Hellman agreement, `pre_master_secret` is the
+/// shared secret without its leading zero bytes, which the caller strips
+/// (RFC 5246 §8.1.2). After ECDH it is the whole shared secret (RFC 8422
+/// §5.10).
+///
 /// Gated on the service `TLS 1.2 KDF (HMAC-SHA-512)`.
 ///
 /// Returns `Ok = 0` on success, otherwise the first of, in this order:
@@ -2891,9 +2916,10 @@ pub unsafe extern "C" fn oxi_tls12_extended_master_secret_sha384(
 ///
 /// # Safety
 ///
-/// `session_hash` must point to exactly 64 readable bytes and
-/// `master_secret_out` to exactly 48 writable bytes: the function has no
-/// length to check them against, so this is the caller's obligation.
+/// `session_hash` must be NULL or point to exactly 64 readable bytes, and
+/// `master_secret_out` NULL or point to exactly 48 writable bytes: the
+/// function has no length to check them against, so this is the caller's
+/// obligation.
 /// `pre_master_secret` must be NULL or valid for reads of
 /// `pre_master_secret_len` bytes.
 #[unsafe(no_mangle)]
@@ -2951,11 +2977,11 @@ pub unsafe extern "C" fn oxi_tls12_extended_master_secret_sha512(
 ///
 /// # Safety
 ///
-/// `master_secret` must point to exactly 48 readable bytes, and
-/// `server_random` and `client_random` to exactly 32 readable bytes each:
-/// the function has no length to check them against, so this is the
-/// caller's obligation. `key_block_out` must be NULL or valid for writes of
-/// `key_block_len` bytes.
+/// `master_secret` must be NULL or point to exactly 48 readable bytes, and
+/// each of `server_random` and `client_random` be NULL or point to exactly
+/// 32 readable bytes: the function has no length to check them against, so
+/// this is the caller's obligation. `key_block_out` must be NULL or valid for
+/// writes of `key_block_len` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_tls12_key_expansion_sha256(
     master_secret: *const u8,
@@ -3013,11 +3039,11 @@ pub unsafe extern "C" fn oxi_tls12_key_expansion_sha256(
 ///
 /// # Safety
 ///
-/// `master_secret` must point to exactly 48 readable bytes, and
-/// `server_random` and `client_random` to exactly 32 readable bytes each:
-/// the function has no length to check them against, so this is the
-/// caller's obligation. `key_block_out` must be NULL or valid for writes of
-/// `key_block_len` bytes.
+/// `master_secret` must be NULL or point to exactly 48 readable bytes, and
+/// each of `server_random` and `client_random` be NULL or point to exactly
+/// 32 readable bytes: the function has no length to check them against, so
+/// this is the caller's obligation. `key_block_out` must be NULL or valid for
+/// writes of `key_block_len` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_tls12_key_expansion_sha384(
     master_secret: *const u8,
@@ -3075,11 +3101,11 @@ pub unsafe extern "C" fn oxi_tls12_key_expansion_sha384(
 ///
 /// # Safety
 ///
-/// `master_secret` must point to exactly 48 readable bytes, and
-/// `server_random` and `client_random` to exactly 32 readable bytes each:
-/// the function has no length to check them against, so this is the
-/// caller's obligation. `key_block_out` must be NULL or valid for writes of
-/// `key_block_len` bytes.
+/// `master_secret` must be NULL or point to exactly 48 readable bytes, and
+/// each of `server_random` and `client_random` be NULL or point to exactly
+/// 32 readable bytes: the function has no length to check them against, so
+/// this is the caller's obligation. `key_block_out` must be NULL or valid for
+/// writes of `key_block_len` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_tls12_key_expansion_sha512(
     master_secret: *const u8,
@@ -3393,8 +3419,8 @@ pub unsafe extern "C" fn oxi_tls13_derive_secret_sha384(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid. `public_key_out` must be a
-/// non-NULL writable pointer to ≥32 bytes.
+/// Each non-NULL pointer must be valid: `seed_ptr` for reads of 32 bytes and
+/// `public_key_out` for writes of 32 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ed25519_keygen(seed_ptr: *const u8, public_key_out: *mut u8) -> c_int {
     let seed = match unsafe { slice_from_raw(seed_ptr, 32) } {
@@ -3435,8 +3461,8 @@ pub unsafe extern "C" fn oxi_ed25519_keygen(seed_ptr: *const u8, public_key_out:
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid. `sig_out` must be a
-/// non-NULL writable pointer to ≥64 bytes.
+/// Each non-NULL pointer must be valid: `seed_ptr` for reads of 32 bytes,
+/// `msg_ptr` of `msg_len` bytes, and `sig_out` for writes of 64 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ed25519_sign(
     seed_ptr: *const u8,
@@ -3485,7 +3511,8 @@ pub unsafe extern "C" fn oxi_ed25519_sign(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// Each non-NULL pointer must be valid for reads: `public_key_ptr` of 32
+/// bytes, `msg_ptr` of `msg_len` bytes and `sig_ptr` of 64 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ed25519_verify(
     public_key_ptr: *const u8,
@@ -3521,8 +3548,8 @@ pub unsafe extern "C" fn oxi_ed25519_verify(
 // ── ECDH (SP 800-56Ar3 §5.7.1.2) ─────────────────────────────────
 //
 // The key handles and the services on them are in `ecc.rs`. The four
-// functions here passed a raw private key across the interface. They stay
-// declared and compute nothing.
+// functions here are retired: they stay declared until ABI 5 and compute
+// nothing, because their signatures carry a raw private key.
 
 /// [`retired`] for a shared secret from a private key of `N` bytes and a
 /// public key of `P`.
@@ -3554,8 +3581,8 @@ fn retired_generate_keypair<const N: usize, const P: usize>(
     ])
 }
 
-/// Retired: computes nothing. It took a P-256 private key as bytes and wrote
-/// its shared secret with a peer.
+/// Retired: computes nothing. Its signature takes a P-256 private key as
+/// bytes.
 ///
 /// Returns the first of, in this order:
 /// - `NullPointer = 10`: a pointer is NULL.
@@ -3584,8 +3611,8 @@ pub unsafe extern "C" fn oxi_ecdh_p256_compute_shared_secret(
     retired_shared_secret::<32, 65>(d_ptr, peer_public_key_ptr, shared_secret_out)
 }
 
-/// Retired: computes nothing. It took a P-384 private key as bytes and wrote
-/// its shared secret with a peer.
+/// Retired: computes nothing. Its signature takes a P-384 private key as
+/// bytes.
 ///
 /// Returns the first of, in this order:
 /// - `NullPointer = 10`: a pointer is NULL.
@@ -3614,8 +3641,8 @@ pub unsafe extern "C" fn oxi_ecdh_p384_compute_shared_secret(
     retired_shared_secret::<48, 97>(d_ptr, peer_public_key_ptr, shared_secret_out)
 }
 
-/// Retired: generates nothing. It wrote a P-256 private key to the caller as
-/// bytes.
+/// Retired: generates nothing. Its signature returns a P-256 private key to
+/// the caller as bytes.
 ///
 /// Returns the first of, in this order:
 /// - `NullPointer = 10`: a pointer is NULL.
@@ -3645,8 +3672,8 @@ pub unsafe extern "C" fn oxi_ecdh_p256_generate_keypair(
     retired_generate_keypair::<32, 65>(drbg, private_out, public_out)
 }
 
-/// Retired: generates nothing. It wrote a P-384 private key to the caller as
-/// bytes.
+/// Retired: generates nothing. Its signature returns a P-384 private key to
+/// the caller as bytes.
 ///
 /// Returns the first of, in this order:
 /// - `NullPointer = 10`: a pointer is NULL.
@@ -3689,27 +3716,29 @@ pub unsafe extern "C" fn oxi_ecdh_p384_generate_keypair(
 ///
 /// The shared secret is the **raw** FFC-DH output.
 ///
-/// `Z` is not a key: before using it as keying material, the caller MUST
-/// derive keys from it with a key-derivation method SP 800-56C Rev. 2
-/// approves. The module offers two. Its one-call HKDF is the §5 two-step
-/// KDF, with HMAC as the extraction MAC. Its TLS 1.2 KDF, an SP 800-135
-/// Rev. 1 method that SP 800-56C Rev. 2 §6 approves, takes `Z` as the
-/// pre-master secret. The SP 800-108 KBKDF does not extract from `Z`: it
-/// expands from a key-derivation key, which SP 800-108 Rev. 1 §4 requires
-/// to be a cryptographic key.
+/// The caller MUST protect `Z` as a secret key, but MUST NOT use it directly
+/// as one: it MUST derive keys from `Z` with a key-derivation method that
+/// SP 800-56C Rev. 2 approves. The module offers two. Its one-call HKDF is
+/// the §5 two-step KDF, with HMAC as the extraction MAC. Its TLS 1.2 KDF, an
+/// SP 800-135 Rev. 1 method that SP 800-56C Rev. 2 §6 approves, takes as the
+/// pre-master secret `Z` without its leading zero bytes, which the caller
+/// strips (RFC 5246 §8.1.2). The SP 800-108 KBKDF does not extract from
+/// `Z`: it expands from a key-derivation key, which SP 800-108 Rev. 1 §4
+/// requires to be a cryptographic key.
 ///
 /// The peer public key undergoes SP 800-56Ar3 §5.6.2.3.2 partial
 /// validation (`2 ≤ y ≤ p − 2`). Returns `Ok = 0` on success,
 /// `NullPointer = 10` if a pointer is NULL, `InvalidInput = 5` if the peer
 /// key fails that validation, `x` is outside `[1, q − 1]` or the shared
-/// secret is 0 or 1 (SP 800-56Ar3 §5.7.1.1 step 2), `NotOperational = 1`
+/// secret is 0 or 1 (SP 800-56Ar3 §5.7.1.1 step 2, whose third value,
+/// `p − 1`, no accepted `x` and `y` give), `NotOperational = 1`
 /// when the module is not operational, or `AlgorithmRestricted = 6` when
 /// the active profile does not admit the service.
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid. `shared_secret_out` must
-/// be a non-NULL writable pointer to ≥384 bytes.
+/// Each non-NULL pointer must be valid: `x_ptr` and `peer_public_key_ptr`
+/// for reads of 384 bytes and `shared_secret_out` for writes of 384 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_dh3072_compute_shared_secret(
     x_ptr: *const u8,
@@ -3760,9 +3789,9 @@ pub unsafe extern "C" fn oxi_dh3072_compute_shared_secret(
 /// [`oxi_hmac_drbg_sha256_new`]; (b) having the handle instantiated
 /// with [`oxi_hmac_drbg_sha256_instantiate_from_module`], which seeds
 /// it from the module's seed path, before this call; (c) freeing it via
-/// [`oxi_hmac_drbg_sha256_free`] after use; and (d) serializing all
-/// calls on the same handle pointer per the per-call-mutating-handle
-/// thread-safety contract.
+/// [`oxi_hmac_drbg_sha256_free`] after use; and (d) making no two calls
+/// on the same handle at the same time, because every call changes the
+/// DRBG's state.
 ///
 /// Returns `Ok = 0` on success, otherwise, in this order:
 /// `NullPointer = 10` if a pointer is NULL; `InvalidInput = 5` for a DRBG
@@ -3770,17 +3799,17 @@ pub unsafe extern "C" fn oxi_dh3072_compute_shared_secret(
 /// with no current instantiation, both checked before the module state;
 /// `NotOperational = 1` if the module is not operational;
 /// `AlgorithmRestricted = 6` if the active profile blocks DH-3072; the
-/// DRBG's codes when it produces no output; and `InvalidInput = 5` when
-/// rejection sampling exhausts its attempts. On a failure nothing is
+/// DRBG's codes when it produces no output (`Busy = 32`,
+/// `EntropyUnavailable = 33`, `NotOperational = 1`); and `InvalidInput = 5`
+/// when rejection sampling exhausts its attempts. On a failure nothing is
 /// written, except that a refused second copy zeroes the private key
 /// already copied.
 ///
 /// # Safety
 ///
-/// `drbg` must be a live handle from [`oxi_hmac_drbg_sha256_new`]
-/// that has been instantiated. `private_out` must be a non-NULL
-/// writable pointer to ≥384 bytes. `public_out` must be a non-NULL
-/// writable pointer to ≥384 bytes.
+/// `drbg` must be NULL or a live handle from [`oxi_hmac_drbg_sha256_new`],
+/// not in use by another call. Each of `private_out` and `public_out` must
+/// be NULL or valid for writes of 384 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_dh3072_generate_keypair(
     drbg: *mut crate::drbg::OxiHmacDrbgSha256,
@@ -4128,7 +4157,8 @@ pub unsafe extern "C" fn oxi_rsa_pss_verify_4096_sha256(
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit ML-DSA-87
 ///   key generation, or the handle's DRBG.
-/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `InvalidInput = 5`: the handle was instantiated by another process, or
+///   was in use by a thread of another process at a `fork`.
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31`: the DRBG's security strength is below 256 bits;
 ///   nothing is drawn.
@@ -4239,8 +4269,9 @@ pub unsafe extern "C" fn oxi_ml_dsa_87_expand_key(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid. `sig_out` must be a
-/// non-NULL writable pointer to ≥4627 bytes.
+/// Each non-NULL pointer must be valid: `sk_ptr` for reads of 4896 bytes,
+/// `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes, and `sig_out`
+/// for writes of 4627 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ml_dsa_87_sign(
     sk_ptr: *const u8,
@@ -4298,7 +4329,9 @@ pub unsafe extern "C" fn oxi_ml_dsa_87_sign(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 2592 bytes,
+/// `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes and `sig_ptr`
+/// of 4627 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ml_dsa_87_verify(
     pk_ptr: *const u8,
@@ -4360,7 +4393,8 @@ pub unsafe extern "C" fn oxi_ml_dsa_87_verify(
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit ML-DSA-44
 ///   key generation, or the handle's DRBG.
-/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `InvalidInput = 5`: the handle was instantiated by another process, or
+///   was in use by a thread of another process at a `fork`.
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31`: the DRBG's security strength is below 192 bits;
 ///   nothing is drawn.
@@ -4471,8 +4505,9 @@ pub unsafe extern "C" fn oxi_ml_dsa_44_expand_key(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid. `sig_out` must be a
-/// non-NULL writable pointer to ≥2420 bytes.
+/// Each non-NULL pointer must be valid: `sk_ptr` for reads of 2560 bytes,
+/// `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes, and `sig_out`
+/// for writes of 2420 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ml_dsa_44_sign(
     sk_ptr: *const u8,
@@ -4530,7 +4565,9 @@ pub unsafe extern "C" fn oxi_ml_dsa_44_sign(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 1312 bytes,
+/// `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes and `sig_ptr`
+/// of 2420 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ml_dsa_44_verify(
     pk_ptr: *const u8,
@@ -4592,7 +4629,8 @@ pub unsafe extern "C" fn oxi_ml_dsa_44_verify(
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit ML-DSA-65
 ///   key generation, or the handle's DRBG.
-/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `InvalidInput = 5`: the handle was instantiated by another process, or
+///   was in use by a thread of another process at a `fork`.
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31`: the DRBG's security strength is below 192 bits;
 ///   nothing is drawn.
@@ -4703,8 +4741,9 @@ pub unsafe extern "C" fn oxi_ml_dsa_65_expand_key(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid. `sig_out` must be a
-/// non-NULL writable pointer to ≥3309 bytes.
+/// Each non-NULL pointer must be valid: `sk_ptr` for reads of 4032 bytes,
+/// `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes, and `sig_out`
+/// for writes of 3309 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ml_dsa_65_sign(
     sk_ptr: *const u8,
@@ -4762,7 +4801,9 @@ pub unsafe extern "C" fn oxi_ml_dsa_65_sign(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 1952 bytes,
+/// `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes and `sig_ptr`
+/// of 3309 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ml_dsa_65_verify(
     pk_ptr: *const u8,
@@ -4824,7 +4865,8 @@ pub unsafe extern "C" fn oxi_ml_dsa_65_verify(
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit
 ///   ML-KEM-1024 key generation, or the handle's DRBG.
-/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `InvalidInput = 5`: the handle was instantiated by another process, or
+///   was in use by a thread of another process at a `fork`.
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31`: the DRBG's security strength is below 256 bits;
 ///   nothing is drawn.
@@ -4934,7 +4976,8 @@ pub unsafe extern "C" fn oxi_ml_kem_1024_expand_key(
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit
 ///   ML-KEM-1024 encapsulation, or the handle's DRBG.
-/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `InvalidInput = 5`: the handle was instantiated by another process, or
+///   was in use by a thread of another process at a `fork`.
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `InvalidInput = 5`: `ek` fails the §7.2 modulus check; nothing is
 ///   drawn.
@@ -5036,7 +5079,8 @@ pub unsafe extern "C" fn oxi_ml_kem_1024_decapsulate(
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit
 ///   ML-KEM-512 key generation, or the handle's DRBG.
-/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `InvalidInput = 5`: the handle was instantiated by another process, or
+///   was in use by a thread of another process at a `fork`.
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31` is not returned: it would need a DRBG below 128
 ///   bits of security strength, and no `OxiDrbg` is.
@@ -5146,7 +5190,8 @@ pub unsafe extern "C" fn oxi_ml_kem_512_expand_key(
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit
 ///   ML-KEM-512 encapsulation, or the handle's DRBG.
-/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `InvalidInput = 5`: the handle was instantiated by another process, or
+///   was in use by a thread of another process at a `fork`.
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `InvalidInput = 5`: `ek` fails the §7.2 modulus check; nothing is
 ///   drawn.
@@ -5248,7 +5293,8 @@ pub unsafe extern "C" fn oxi_ml_kem_512_decapsulate(
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit
 ///   ML-KEM-768 key generation, or the handle's DRBG.
-/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `InvalidInput = 5`: the handle was instantiated by another process, or
+///   was in use by a thread of another process at a `fork`.
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31`: the DRBG's security strength is below 192 bits;
 ///   nothing is drawn.
@@ -5358,7 +5404,8 @@ pub unsafe extern "C" fn oxi_ml_kem_768_expand_key(
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit
 ///   ML-KEM-768 encapsulation, or the handle's DRBG.
-/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `InvalidInput = 5`: the handle was instantiated by another process, or
+///   was in use by a thread of another process at a `fork`.
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `InvalidInput = 5`: `ek` fails the §7.2 modulus check; nothing is
 ///   drawn.
@@ -5456,7 +5503,8 @@ pub unsafe extern "C" fn oxi_ml_kem_768_decapsulate(
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit
 ///   SLH-DSA-SHA2-128s key generation, or the handle's DRBG.
-/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `InvalidInput = 5`: the handle was instantiated by another process, or
+///   was in use by a thread of another process at a `fork`.
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31` is not returned: it would need a DRBG below 128
 ///   bits of security strength, and no `OxiDrbg` is.
@@ -5513,7 +5561,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_128s_keygen_rbg(
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit
 ///   SLH-DSA-SHA2-128f key generation, or the handle's DRBG.
-/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `InvalidInput = 5`: the handle was instantiated by another process, or
+///   was in use by a thread of another process at a `fork`.
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31` is not returned: it would need a DRBG below 128
 ///   bits of security strength, and no `OxiDrbg` is.
@@ -5570,7 +5619,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_128f_keygen_rbg(
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit
 ///   SLH-DSA-SHA2-192s key generation, or the handle's DRBG.
-/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `InvalidInput = 5`: the handle was instantiated by another process, or
+///   was in use by a thread of another process at a `fork`.
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31`: the DRBG's security strength is below 192 bits;
 ///   nothing is drawn.
@@ -5627,7 +5677,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_192s_keygen_rbg(
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit
 ///   SLH-DSA-SHA2-192f key generation, or the handle's DRBG.
-/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `InvalidInput = 5`: the handle was instantiated by another process, or
+///   was in use by a thread of another process at a `fork`.
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31`: the DRBG's security strength is below 192 bits;
 ///   nothing is drawn.
@@ -5684,7 +5735,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_192f_keygen_rbg(
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit
 ///   SLH-DSA-SHA2-256s key generation, or the handle's DRBG.
-/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `InvalidInput = 5`: the handle was instantiated by another process, or
+///   was in use by a thread of another process at a `fork`.
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31`: the DRBG's security strength is below 256 bits;
 ///   nothing is drawn.
@@ -5741,7 +5793,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_256s_keygen_rbg(
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit
 ///   SLH-DSA-SHA2-256f key generation, or the handle's DRBG.
-/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `InvalidInput = 5`: the handle was instantiated by another process, or
+///   was in use by a thread of another process at a `fork`.
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31`: the DRBG's security strength is below 256 bits;
 ///   nothing is drawn.
@@ -5798,7 +5851,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_256f_keygen_rbg(
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit
 ///   SLH-DSA-SHAKE-128s key generation, or the handle's DRBG.
-/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `InvalidInput = 5`: the handle was instantiated by another process, or
+///   was in use by a thread of another process at a `fork`.
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31` is not returned: it would need a DRBG below 128
 ///   bits of security strength, and no `OxiDrbg` is.
@@ -5855,7 +5909,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_128s_keygen_rbg(
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit
 ///   SLH-DSA-SHAKE-128f key generation, or the handle's DRBG.
-/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `InvalidInput = 5`: the handle was instantiated by another process, or
+///   was in use by a thread of another process at a `fork`.
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31` is not returned: it would need a DRBG below 128
 ///   bits of security strength, and no `OxiDrbg` is.
@@ -5912,7 +5967,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_128f_keygen_rbg(
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit
 ///   SLH-DSA-SHAKE-192s key generation, or the handle's DRBG.
-/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `InvalidInput = 5`: the handle was instantiated by another process, or
+///   was in use by a thread of another process at a `fork`.
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31`: the DRBG's security strength is below 192 bits;
 ///   nothing is drawn.
@@ -5969,7 +6025,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_192s_keygen_rbg(
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit
 ///   SLH-DSA-SHAKE-192f key generation, or the handle's DRBG.
-/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `InvalidInput = 5`: the handle was instantiated by another process, or
+///   was in use by a thread of another process at a `fork`.
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31`: the DRBG's security strength is below 192 bits;
 ///   nothing is drawn.
@@ -6026,7 +6083,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_192f_keygen_rbg(
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit
 ///   SLH-DSA-SHAKE-256s key generation, or the handle's DRBG.
-/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `InvalidInput = 5`: the handle was instantiated by another process, or
+///   was in use by a thread of another process at a `fork`.
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31`: the DRBG's security strength is below 256 bits;
 ///   nothing is drawn.
@@ -6083,7 +6141,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_256s_keygen_rbg(
 /// - `NotOperational = 1`: the module is not operational.
 /// - `AlgorithmRestricted = 6`: the active profile does not admit
 ///   SLH-DSA-SHAKE-256f key generation, or the handle's DRBG.
-/// - `InvalidInput = 5`: the handle was instantiated by another process.
+/// - `InvalidInput = 5`: the handle was instantiated by another process, or
+///   was in use by a thread of another process at a `fork`.
 /// - `Busy = 32`: the handle is in use by another call.
 /// - `RbgTooWeak = 31`: the DRBG's security strength is below 256 bits;
 ///   nothing is drawn.
@@ -6154,9 +6213,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_256f_keygen_rbg(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid. `pk_out` and `sk_out`
-/// must each be non-NULL writable pointers to ≥64 and ≥128 bytes
-/// respectively.
+/// Each non-NULL pointer must be valid: `xi_ptr` for reads of 96 bytes,
+/// `pk_out` for writes of 64 bytes and `sk_out` for writes of 128 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_sha2_256s_keygen(
     xi_ptr: *const u8,
@@ -6216,8 +6274,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_256s_keygen(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid. `sig_out` must be a non-NULL
-/// writable pointer to ≥29 792 bytes.
+/// Each non-NULL pointer must be valid: `sk_ptr` for reads of 128 bytes,
+/// `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes, and `sig_out`
+/// for writes of 29 792 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_sha2_256s_sign(
     sk_ptr: *const u8,
@@ -6273,7 +6332,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_256s_sign(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 64 bytes,
+/// `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes and `sig_ptr`
+/// of 29 792 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_sha2_256s_verify(
     pk_ptr: *const u8,
@@ -6329,7 +6390,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_256s_verify(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// Each non-NULL pointer must be valid: `xi_ptr` for reads of 48 bytes,
+/// `pk_out` for writes of 32 bytes and `sk_out` for writes of 64 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_sha2_128s_keygen(
     xi_ptr: *const u8,
@@ -6389,8 +6451,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_128s_keygen(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid. `sig_out` must be a non-NULL
-/// writable pointer to ≥7 856 bytes.
+/// Each non-NULL pointer must be valid: `sk_ptr` for reads of 64 bytes,
+/// `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes, and `sig_out`
+/// for writes of 7 856 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_sha2_128s_sign(
     sk_ptr: *const u8,
@@ -6446,7 +6509,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_128s_sign(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 32 bytes,
+/// `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes and `sig_ptr`
+/// of 7 856 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_sha2_128s_verify(
     pk_ptr: *const u8,
@@ -6500,7 +6565,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_128s_verify(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// Each non-NULL pointer must be valid: `xi_ptr` for reads of 48 bytes,
+/// `pk_out` for writes of 32 bytes and `sk_out` for writes of 64 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_sha2_128f_keygen(
     xi_ptr: *const u8,
@@ -6561,8 +6627,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_128f_keygen(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid. `sig_out` must be a non-NULL
-/// writable pointer to ≥17 088 bytes.
+/// Each non-NULL pointer must be valid: `sk_ptr` for reads of 64 bytes,
+/// `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes, and `sig_out`
+/// for writes of 17 088 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_sha2_128f_sign(
     sk_ptr: *const u8,
@@ -6618,7 +6685,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_128f_sign(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 32 bytes,
+/// `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes and `sig_ptr`
+/// of 17 088 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_sha2_128f_verify(
     pk_ptr: *const u8,
@@ -6676,7 +6745,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_128f_verify(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// Each non-NULL pointer must be valid: `xi_ptr` for reads of 72 bytes,
+/// `pk_out` for writes of 48 bytes and `sk_out` for writes of 96 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_sha2_192s_keygen(
     xi_ptr: *const u8,
@@ -6737,8 +6807,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_192s_keygen(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid. `sig_out` must be a non-NULL
-/// writable pointer to ≥16 224 bytes.
+/// Each non-NULL pointer must be valid: `sk_ptr` for reads of 96 bytes,
+/// `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes, and `sig_out`
+/// for writes of 16 224 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_sha2_192s_sign(
     sk_ptr: *const u8,
@@ -6794,7 +6865,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_192s_sign(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes and `sig_ptr`
+/// of 16 224 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_sha2_192s_verify(
     pk_ptr: *const u8,
@@ -6838,6 +6911,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_192s_verify(
 /// approved key generation service. It is removed at ABI 5, the next ABI
 /// number.
 ///
+/// Buffers: `xi_ptr`, 72 bytes; `pk_out`, 48 writable bytes; `sk_out`, 96
+/// writable bytes.
+///
 /// Returns `Ok = 0` on success, `NullPointer = 10` for a NULL pointer,
 /// `NotOperational = 1` when the module is not operational,
 /// `AlgorithmRestricted = 6` when the active profile does not admit
@@ -6848,7 +6924,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_192s_verify(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// Each non-NULL pointer must be valid: `xi_ptr` for reads of 72 bytes,
+/// `pk_out` for writes of 48 bytes and `sk_out` for writes of 96 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_sha2_192f_keygen(
     xi_ptr: *const u8,
@@ -6909,8 +6986,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_192f_keygen(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid. `sig_out` must be a non-NULL
-/// writable pointer to ≥35 664 bytes.
+/// Each non-NULL pointer must be valid: `sk_ptr` for reads of 96 bytes,
+/// `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes, and `sig_out`
+/// for writes of 35 664 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_sha2_192f_sign(
     sk_ptr: *const u8,
@@ -6966,7 +7044,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_192f_sign(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes and `sig_ptr`
+/// of 35 664 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_sha2_192f_verify(
     pk_ptr: *const u8,
@@ -7010,6 +7090,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_192f_verify(
 /// approved key generation service. It is removed at ABI 5, the next ABI
 /// number.
 ///
+/// Buffers: `xi_ptr`, 96 bytes; `pk_out`, 64 writable bytes; `sk_out`, 128
+/// writable bytes.
+///
 /// Returns `Ok = 0` on success, `NullPointer = 10` for a NULL pointer,
 /// `NotOperational = 1` when the module is not operational,
 /// `AlgorithmRestricted = 6` when the active profile does not admit
@@ -7020,7 +7103,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_192f_verify(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// Each non-NULL pointer must be valid: `xi_ptr` for reads of 96 bytes,
+/// `pk_out` for writes of 64 bytes and `sk_out` for writes of 128 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_sha2_256f_keygen(
     xi_ptr: *const u8,
@@ -7081,8 +7165,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_256f_keygen(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid. `sig_out` must be a non-NULL
-/// writable pointer to ≥49 856 bytes.
+/// Each non-NULL pointer must be valid: `sk_ptr` for reads of 128 bytes,
+/// `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes, and `sig_out`
+/// for writes of 49 856 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_sha2_256f_sign(
     sk_ptr: *const u8,
@@ -7138,7 +7223,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_256f_sign(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 64 bytes,
+/// `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes and `sig_ptr`
+/// of 49 856 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_sha2_256f_verify(
     pk_ptr: *const u8,
@@ -7184,6 +7271,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_256f_verify(
 /// approved key generation service. It is removed at ABI 5, the next ABI
 /// number.
 ///
+/// Buffers: `xi_ptr`, 48 bytes; `pk_out`, 32 writable bytes; `sk_out`, 64
+/// writable bytes.
+///
 /// Returns `Ok = 0` on success, `NullPointer = 10` for a NULL pointer,
 /// `NotOperational = 1` when the module is not operational,
 /// `AlgorithmRestricted = 6` when the active profile does not admit
@@ -7194,7 +7284,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_sha2_256f_verify(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// Each non-NULL pointer must be valid: `xi_ptr` for reads of 48 bytes,
+/// `pk_out` for writes of 32 bytes and `sk_out` for writes of 64 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_shake_128s_keygen(
     xi_ptr: *const u8,
@@ -7254,8 +7345,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_128s_keygen(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid. `sig_out` must be a non-NULL
-/// writable pointer to ≥7 856 bytes.
+/// Each non-NULL pointer must be valid: `sk_ptr` for reads of 64 bytes,
+/// `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes, and `sig_out`
+/// for writes of 7 856 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_shake_128s_sign(
     sk_ptr: *const u8,
@@ -7311,7 +7403,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_128s_sign(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 32 bytes,
+/// `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes and `sig_ptr`
+/// of 7 856 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_shake_128s_verify(
     pk_ptr: *const u8,
@@ -7355,6 +7449,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_128s_verify(
 /// approved key generation service. It is removed at ABI 5, the next ABI
 /// number.
 ///
+/// Buffers: `xi_ptr`, 48 bytes; `pk_out`, 32 writable bytes; `sk_out`, 64
+/// writable bytes.
+///
 /// Returns `Ok = 0` on success, `NullPointer = 10` for a NULL pointer,
 /// `NotOperational = 1` when the module is not operational,
 /// `AlgorithmRestricted = 6` when the active profile does not admit
@@ -7365,7 +7462,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_128s_verify(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// Each non-NULL pointer must be valid: `xi_ptr` for reads of 48 bytes,
+/// `pk_out` for writes of 32 bytes and `sk_out` for writes of 64 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_shake_128f_keygen(
     xi_ptr: *const u8,
@@ -7426,8 +7524,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_128f_keygen(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid. `sig_out` must be a non-NULL
-/// writable pointer to ≥17 088 bytes.
+/// Each non-NULL pointer must be valid: `sk_ptr` for reads of 64 bytes,
+/// `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes, and `sig_out`
+/// for writes of 17 088 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_shake_128f_sign(
     sk_ptr: *const u8,
@@ -7483,7 +7582,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_128f_sign(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 32 bytes,
+/// `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes and `sig_ptr`
+/// of 17 088 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_shake_128f_verify(
     pk_ptr: *const u8,
@@ -7527,6 +7628,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_128f_verify(
 /// approved key generation service. It is removed at ABI 5, the next ABI
 /// number.
 ///
+/// Buffers: `xi_ptr`, 72 bytes; `pk_out`, 48 writable bytes; `sk_out`, 96
+/// writable bytes.
+///
 /// Returns `Ok = 0` on success, `NullPointer = 10` for a NULL pointer,
 /// `NotOperational = 1` when the module is not operational,
 /// `AlgorithmRestricted = 6` when the active profile does not admit
@@ -7537,7 +7641,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_128f_verify(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// Each non-NULL pointer must be valid: `xi_ptr` for reads of 72 bytes,
+/// `pk_out` for writes of 48 bytes and `sk_out` for writes of 96 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_shake_192s_keygen(
     xi_ptr: *const u8,
@@ -7598,8 +7703,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_192s_keygen(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid. `sig_out` must be a non-NULL
-/// writable pointer to ≥16 224 bytes.
+/// Each non-NULL pointer must be valid: `sk_ptr` for reads of 96 bytes,
+/// `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes, and `sig_out`
+/// for writes of 16 224 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_shake_192s_sign(
     sk_ptr: *const u8,
@@ -7655,7 +7761,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_192s_sign(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes and `sig_ptr`
+/// of 16 224 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_shake_192s_verify(
     pk_ptr: *const u8,
@@ -7699,6 +7807,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_192s_verify(
 /// approved key generation service. It is removed at ABI 5, the next ABI
 /// number.
 ///
+/// Buffers: `xi_ptr`, 72 bytes; `pk_out`, 48 writable bytes; `sk_out`, 96
+/// writable bytes.
+///
 /// Returns `Ok = 0` on success, `NullPointer = 10` for a NULL pointer,
 /// `NotOperational = 1` when the module is not operational,
 /// `AlgorithmRestricted = 6` when the active profile does not admit
@@ -7709,7 +7820,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_192s_verify(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// Each non-NULL pointer must be valid: `xi_ptr` for reads of 72 bytes,
+/// `pk_out` for writes of 48 bytes and `sk_out` for writes of 96 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_shake_192f_keygen(
     xi_ptr: *const u8,
@@ -7770,8 +7882,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_192f_keygen(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid. `sig_out` must be a non-NULL
-/// writable pointer to ≥35 664 bytes.
+/// Each non-NULL pointer must be valid: `sk_ptr` for reads of 96 bytes,
+/// `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes, and `sig_out`
+/// for writes of 35 664 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_shake_192f_sign(
     sk_ptr: *const u8,
@@ -7827,7 +7940,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_192f_sign(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes and `sig_ptr`
+/// of 35 664 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_shake_192f_verify(
     pk_ptr: *const u8,
@@ -7871,6 +7986,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_192f_verify(
 /// approved key generation service. It is removed at ABI 5, the next ABI
 /// number.
 ///
+/// Buffers: `xi_ptr`, 96 bytes; `pk_out`, 64 writable bytes; `sk_out`, 128
+/// writable bytes.
+///
 /// Returns `Ok = 0` on success, `NullPointer = 10` for a NULL pointer,
 /// `NotOperational = 1` when the module is not operational,
 /// `AlgorithmRestricted = 6` when the active profile does not admit
@@ -7881,7 +7999,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_192f_verify(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// Each non-NULL pointer must be valid: `xi_ptr` for reads of 96 bytes,
+/// `pk_out` for writes of 64 bytes and `sk_out` for writes of 128 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_shake_256s_keygen(
     xi_ptr: *const u8,
@@ -7942,8 +8061,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_256s_keygen(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid. `sig_out` must be a non-NULL
-/// writable pointer to ≥29 792 bytes.
+/// Each non-NULL pointer must be valid: `sk_ptr` for reads of 128 bytes,
+/// `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes, and `sig_out`
+/// for writes of 29 792 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_shake_256s_sign(
     sk_ptr: *const u8,
@@ -7999,7 +8119,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_256s_sign(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 64 bytes,
+/// `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes and `sig_ptr`
+/// of 29 792 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_shake_256s_verify(
     pk_ptr: *const u8,
@@ -8043,6 +8165,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_256s_verify(
 /// approved key generation service. It is removed at ABI 5, the next ABI
 /// number.
 ///
+/// Buffers: `xi_ptr`, 96 bytes; `pk_out`, 64 writable bytes; `sk_out`, 128
+/// writable bytes.
+///
 /// Returns `Ok = 0` on success, `NullPointer = 10` for a NULL pointer,
 /// `NotOperational = 1` when the module is not operational,
 /// `AlgorithmRestricted = 6` when the active profile does not admit
@@ -8053,7 +8178,8 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_256s_verify(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// Each non-NULL pointer must be valid: `xi_ptr` for reads of 96 bytes,
+/// `pk_out` for writes of 64 bytes and `sk_out` for writes of 128 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_shake_256f_keygen(
     xi_ptr: *const u8,
@@ -8114,8 +8240,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_256f_keygen(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid. `sig_out` must be a non-NULL
-/// writable pointer to ≥49 856 bytes.
+/// Each non-NULL pointer must be valid: `sk_ptr` for reads of 128 bytes,
+/// `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes, and `sig_out`
+/// for writes of 49 856 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_shake_256f_sign(
     sk_ptr: *const u8,
@@ -8171,7 +8298,9 @@ pub unsafe extern "C" fn oxi_slh_dsa_shake_256f_sign(
 ///
 /// # Safety
 ///
-/// All pointer/length pairs must be valid.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 64 bytes,
+/// `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes and `sig_ptr`
+/// of 49 856 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_slh_dsa_shake_256f_verify(
     pk_ptr: *const u8,
@@ -8238,9 +8367,8 @@ pub const OXI_XMSS_SIGNATURE_LEN: usize = 2500;
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must be valid for
-/// `msg_len` bytes (NULL with len=0 is permitted). `sig_ptr` must
-/// be valid for 2508 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2508 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_verify(
     pk_ptr: *const u8,
@@ -8277,8 +8405,7 @@ pub unsafe extern "C" fn oxi_lms_verify(
 /// §4.1–§4.4 parameter pairs its public key names.
 ///
 /// Reads the LMS and LM-OTS typecodes from the first 8 bytes of the
-/// `pk_len`-byte public key and verifies through that pair's gated
-/// `verify`, as `oxicrypt_lms::verify_any` does.
+/// `pk_len`-byte public key and verifies under the pair they name.
 ///
 /// Returns `OxiResult::Ok = 0` for a valid signature,
 /// `OxiResult::InvalidInput = 5` when the input names no pair (fewer than
@@ -8286,15 +8413,15 @@ pub unsafe extern "C" fn oxi_lms_verify(
 /// `sig_len` that is not the named pair's), `OxiResult::TagMismatch = 22`
 /// when the named pair's verifier rejects the signature,
 /// `NullPointer = 10` if a pointer is NULL with a non-zero length,
-/// `InvalidInput = 5` also if a length exceeds `PTRDIFF_MAX`, and
-/// `NotOperational = 1` or `AlgorithmRestricted = 6` from the named pair's
-/// gate.
+/// `InvalidInput = 5` also if a length exceeds `PTRDIFF_MAX`,
+/// `NotOperational = 1` when the module is not operational, or
+/// `AlgorithmRestricted = 6` when the active profile does not admit the
+/// named pair.
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for `pk_len` bytes, `msg_ptr` for `msg_len`
-/// bytes and `sig_ptr` for `sig_len` bytes. Each may be NULL only when
-/// its length is 0.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of `pk_len`
+/// bytes, `msg_ptr` of `msg_len` bytes and `sig_ptr` of `sig_len` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_verify_any(
     pk_ptr: *const u8,
@@ -8340,9 +8467,8 @@ pub unsafe extern "C" fn oxi_lms_verify_any(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 8684 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 8684 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m32_h5_w1_verify(
     pk_ptr: *const u8,
@@ -8395,9 +8521,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h5_w1_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 4460 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 4460 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m32_h5_w2_verify(
     pk_ptr: *const u8,
@@ -8450,9 +8575,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h5_w2_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 2348 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2348 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m32_h5_w4_verify(
     pk_ptr: *const u8,
@@ -8505,9 +8629,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h5_w4_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 1292 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1292 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m32_h5_w8_verify(
     pk_ptr: *const u8,
@@ -8560,9 +8683,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h5_w8_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 8844 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 8844 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m32_h10_w1_verify(
     pk_ptr: *const u8,
@@ -8615,9 +8737,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h10_w1_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 4620 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 4620 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m32_h10_w2_verify(
     pk_ptr: *const u8,
@@ -8670,9 +8791,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h10_w2_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 2508 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2508 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m32_h10_w4_verify(
     pk_ptr: *const u8,
@@ -8725,9 +8845,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h10_w4_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 1452 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1452 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m32_h10_w8_verify(
     pk_ptr: *const u8,
@@ -8780,9 +8899,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h10_w8_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 9004 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 9004 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m32_h15_w1_verify(
     pk_ptr: *const u8,
@@ -8835,9 +8953,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h15_w1_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 4780 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 4780 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m32_h15_w2_verify(
     pk_ptr: *const u8,
@@ -8890,9 +9007,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h15_w2_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 2668 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2668 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m32_h15_w4_verify(
     pk_ptr: *const u8,
@@ -8945,9 +9061,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h15_w4_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 1612 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1612 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m32_h15_w8_verify(
     pk_ptr: *const u8,
@@ -9000,9 +9115,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h15_w8_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 9164 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 9164 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m32_h20_w1_verify(
     pk_ptr: *const u8,
@@ -9055,9 +9169,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h20_w1_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 4940 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 4940 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m32_h20_w2_verify(
     pk_ptr: *const u8,
@@ -9110,9 +9223,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h20_w2_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 2828 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2828 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m32_h20_w4_verify(
     pk_ptr: *const u8,
@@ -9165,9 +9277,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h20_w4_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 1772 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1772 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m32_h20_w8_verify(
     pk_ptr: *const u8,
@@ -9220,9 +9331,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h20_w8_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 9324 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 9324 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m32_h25_w1_verify(
     pk_ptr: *const u8,
@@ -9275,9 +9385,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h25_w1_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 5100 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 5100 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m32_h25_w2_verify(
     pk_ptr: *const u8,
@@ -9330,9 +9439,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h25_w2_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 2988 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2988 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m32_h25_w4_verify(
     pk_ptr: *const u8,
@@ -9385,9 +9493,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h25_w4_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 1932 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1932 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m32_h25_w8_verify(
     pk_ptr: *const u8,
@@ -9442,9 +9549,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m32_h25_w8_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 4956 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 4956 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m24_h5_w1_verify(
     pk_ptr: *const u8,
@@ -9497,9 +9603,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h5_w1_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 2580 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2580 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m24_h5_w2_verify(
     pk_ptr: *const u8,
@@ -9552,9 +9657,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h5_w2_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 1380 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1380 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m24_h5_w4_verify(
     pk_ptr: *const u8,
@@ -9607,9 +9711,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h5_w4_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 780 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 780 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m24_h5_w8_verify(
     pk_ptr: *const u8,
@@ -9662,9 +9765,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h5_w8_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 5076 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 5076 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m24_h10_w1_verify(
     pk_ptr: *const u8,
@@ -9717,9 +9819,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h10_w1_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 2700 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2700 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m24_h10_w2_verify(
     pk_ptr: *const u8,
@@ -9772,9 +9873,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h10_w2_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 1500 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1500 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m24_h10_w4_verify(
     pk_ptr: *const u8,
@@ -9827,9 +9927,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h10_w4_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 900 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 900 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m24_h10_w8_verify(
     pk_ptr: *const u8,
@@ -9882,9 +9981,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h10_w8_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 5196 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 5196 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m24_h15_w1_verify(
     pk_ptr: *const u8,
@@ -9937,9 +10035,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h15_w1_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 2820 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2820 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m24_h15_w2_verify(
     pk_ptr: *const u8,
@@ -9992,9 +10089,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h15_w2_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 1620 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1620 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m24_h15_w4_verify(
     pk_ptr: *const u8,
@@ -10047,9 +10143,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h15_w4_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 1020 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1020 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m24_h15_w8_verify(
     pk_ptr: *const u8,
@@ -10102,9 +10197,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h15_w8_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 5316 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 5316 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m24_h20_w1_verify(
     pk_ptr: *const u8,
@@ -10157,9 +10251,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h20_w1_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 2940 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2940 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m24_h20_w2_verify(
     pk_ptr: *const u8,
@@ -10212,9 +10305,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h20_w2_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 1740 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1740 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m24_h20_w4_verify(
     pk_ptr: *const u8,
@@ -10267,9 +10359,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h20_w4_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 1140 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1140 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m24_h20_w8_verify(
     pk_ptr: *const u8,
@@ -10322,9 +10413,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h20_w8_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 5436 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 5436 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m24_h25_w1_verify(
     pk_ptr: *const u8,
@@ -10377,9 +10467,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h25_w1_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 3060 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 3060 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m24_h25_w2_verify(
     pk_ptr: *const u8,
@@ -10432,9 +10521,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h25_w2_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 1860 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1860 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m24_h25_w4_verify(
     pk_ptr: *const u8,
@@ -10487,9 +10575,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h25_w4_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 1260 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1260 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_sha256_m24_h25_w8_verify(
     pk_ptr: *const u8,
@@ -10544,9 +10631,8 @@ pub unsafe extern "C" fn oxi_lms_sha256_m24_h25_w8_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 8684 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 8684 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m32_h5_w1_verify(
     pk_ptr: *const u8,
@@ -10599,9 +10685,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h5_w1_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 4460 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 4460 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m32_h5_w2_verify(
     pk_ptr: *const u8,
@@ -10654,9 +10739,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h5_w2_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 2348 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2348 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m32_h5_w4_verify(
     pk_ptr: *const u8,
@@ -10709,9 +10793,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h5_w4_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 1292 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1292 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m32_h5_w8_verify(
     pk_ptr: *const u8,
@@ -10764,9 +10847,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h5_w8_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 8844 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 8844 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m32_h10_w1_verify(
     pk_ptr: *const u8,
@@ -10819,9 +10901,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h10_w1_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 4620 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 4620 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m32_h10_w2_verify(
     pk_ptr: *const u8,
@@ -10874,9 +10955,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h10_w2_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 2508 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2508 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m32_h10_w4_verify(
     pk_ptr: *const u8,
@@ -10929,9 +11009,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h10_w4_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 1452 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1452 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m32_h10_w8_verify(
     pk_ptr: *const u8,
@@ -10984,9 +11063,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h10_w8_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 9004 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 9004 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m32_h15_w1_verify(
     pk_ptr: *const u8,
@@ -11039,9 +11117,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h15_w1_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 4780 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 4780 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m32_h15_w2_verify(
     pk_ptr: *const u8,
@@ -11094,9 +11171,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h15_w2_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 2668 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2668 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m32_h15_w4_verify(
     pk_ptr: *const u8,
@@ -11149,9 +11225,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h15_w4_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 1612 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1612 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m32_h15_w8_verify(
     pk_ptr: *const u8,
@@ -11204,9 +11279,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h15_w8_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 9164 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 9164 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m32_h20_w1_verify(
     pk_ptr: *const u8,
@@ -11259,9 +11333,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h20_w1_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 4940 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 4940 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m32_h20_w2_verify(
     pk_ptr: *const u8,
@@ -11314,9 +11387,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h20_w2_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 2828 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2828 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m32_h20_w4_verify(
     pk_ptr: *const u8,
@@ -11369,9 +11441,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h20_w4_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 1772 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1772 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m32_h20_w8_verify(
     pk_ptr: *const u8,
@@ -11424,9 +11495,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h20_w8_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 9324 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 9324 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m32_h25_w1_verify(
     pk_ptr: *const u8,
@@ -11479,9 +11549,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h25_w1_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 5100 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 5100 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m32_h25_w2_verify(
     pk_ptr: *const u8,
@@ -11534,9 +11603,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h25_w2_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 2988 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2988 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m32_h25_w4_verify(
     pk_ptr: *const u8,
@@ -11589,9 +11657,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h25_w4_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 1932 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1932 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m32_h25_w8_verify(
     pk_ptr: *const u8,
@@ -11646,9 +11713,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m32_h25_w8_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 4956 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 4956 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m24_h5_w1_verify(
     pk_ptr: *const u8,
@@ -11701,9 +11767,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h5_w1_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 2580 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2580 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m24_h5_w2_verify(
     pk_ptr: *const u8,
@@ -11756,9 +11821,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h5_w2_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 1380 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1380 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m24_h5_w4_verify(
     pk_ptr: *const u8,
@@ -11811,9 +11875,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h5_w4_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 780 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 780 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m24_h5_w8_verify(
     pk_ptr: *const u8,
@@ -11866,9 +11929,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h5_w8_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 5076 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 5076 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m24_h10_w1_verify(
     pk_ptr: *const u8,
@@ -11921,9 +11983,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h10_w1_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 2700 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2700 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m24_h10_w2_verify(
     pk_ptr: *const u8,
@@ -11976,9 +12037,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h10_w2_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 1500 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1500 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m24_h10_w4_verify(
     pk_ptr: *const u8,
@@ -12031,9 +12091,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h10_w4_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 900 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 900 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m24_h10_w8_verify(
     pk_ptr: *const u8,
@@ -12086,9 +12145,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h10_w8_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 5196 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 5196 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m24_h15_w1_verify(
     pk_ptr: *const u8,
@@ -12141,9 +12199,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h15_w1_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 2820 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2820 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m24_h15_w2_verify(
     pk_ptr: *const u8,
@@ -12196,9 +12253,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h15_w2_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 1620 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1620 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m24_h15_w4_verify(
     pk_ptr: *const u8,
@@ -12251,9 +12307,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h15_w4_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 1020 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1020 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m24_h15_w8_verify(
     pk_ptr: *const u8,
@@ -12306,9 +12361,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h15_w8_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 5316 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 5316 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m24_h20_w1_verify(
     pk_ptr: *const u8,
@@ -12361,9 +12415,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h20_w1_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 2940 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2940 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m24_h20_w2_verify(
     pk_ptr: *const u8,
@@ -12416,9 +12469,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h20_w2_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 1740 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1740 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m24_h20_w4_verify(
     pk_ptr: *const u8,
@@ -12471,9 +12523,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h20_w4_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 1140 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1140 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m24_h20_w8_verify(
     pk_ptr: *const u8,
@@ -12526,9 +12577,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h20_w8_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 5436 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 5436 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m24_h25_w1_verify(
     pk_ptr: *const u8,
@@ -12581,9 +12631,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h25_w1_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 3060 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 3060 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m24_h25_w2_verify(
     pk_ptr: *const u8,
@@ -12636,9 +12685,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h25_w2_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 1860 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1860 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m24_h25_w4_verify(
     pk_ptr: *const u8,
@@ -12691,9 +12739,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h25_w4_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
-/// be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
-/// must be valid for 1260 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1260 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_lms_shake_m24_h25_w8_verify(
     pk_ptr: *const u8,
@@ -12748,8 +12795,8 @@ pub unsafe extern "C" fn oxi_lms_shake_m24_h25_w8_verify(
 ///
 /// # Safety
 ///
-/// `pk_ptr` must be valid for 68 bytes. `msg_ptr` must be valid for
-/// `msg_len` bytes. `sig_ptr` must be valid for 2500 bytes.
+/// Each non-NULL pointer must be valid for reads: `pk_ptr` of 68 bytes,
+/// `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2500 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_xmss_verify(
     pk_ptr: *const u8,
@@ -12837,17 +12884,17 @@ impl OxiEcdsaP384PrivateKey {
 /// `NotOperational = 1` when the module is not operational;
 /// `AlgorithmRestricted = 6` when the active
 /// profile does not admit ECDSA P-256 key generation; the DRBG's codes
-/// when it produces no output; `RbgOutputRejected = 35` when the scalar
+/// when it produces no output (`Busy = 32`, `EntropyUnavailable = 33`,
+/// `NotOperational = 1`); `RbgOutputRejected = 35` when the scalar
 /// sampler has rejected 64 draws; and `ConditionalTestFailed = 3` when the
 /// pairwise consistency test fails, after which the module is in its
 /// error state. On any failure `*out_key` is unchanged.
 ///
 /// # Safety
 ///
-/// `drbg` must be a live, instantiated handle from
-/// [`oxi_hmac_drbg_sha256_new`] +
-/// [`oxi_hmac_drbg_sha256_instantiate_from_module`]. `out_key` must be a non-NULL
-/// writable pointer to a `*mut OxiEcdsaP256PrivateKey`.
+/// `drbg` must be NULL or a live handle from [`oxi_hmac_drbg_sha256_new`],
+/// not in use by another call. `out_key` must be NULL or valid for the
+/// write of one `*mut OxiEcdsaP256PrivateKey`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ecdsa_p256_private_key_new_generate(
     drbg: *mut crate::drbg::OxiHmacDrbgSha256,
@@ -12907,9 +12954,9 @@ pub unsafe extern "C" fn oxi_ecdsa_p256_private_key_free(key: *mut OxiEcdsaP256P
 ///
 /// # Safety
 ///
-/// `key` must be a live handle from
-/// [`oxi_ecdsa_p256_private_key_new_generate`]. `public_key_out`
-/// must be a non-NULL writable pointer to ≥65 bytes.
+/// `key` must be NULL or a live handle from
+/// [`oxi_ecdsa_p256_private_key_new_generate`]. `public_key_out` must be
+/// NULL or valid for writes of 65 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ecdsa_p256_private_key_public_key(
     key: *const OxiEcdsaP256PrivateKey,
@@ -12959,9 +13006,7 @@ pub unsafe extern "C" fn oxi_ecdsa_p256_private_key_public_key(
 /// when the module leaves the operational state during the call. Returns
 /// `OxiResult::NotOperational = 1` if the FIPS module is not in the
 /// `Operational` state. Returns `OxiResult::AlgorithmRestricted = 6`
-/// if the active algorithm profile blocks ECDSA-P256 sign (a profile
-/// MAY allow `EcdsaP256Keygen` but block `EcdsaP256Sign`, in which
-/// case `_new_generate` succeeds but this fn returns 6).
+/// if the active profile does not admit ECDSA P-256 signing.
 ///
 /// Returns `OxiResult::Uninstantiated = 8` if the DRBG handle has no
 /// current instantiation, and `OxiResult::InvalidInput = 5` if it was
@@ -12969,13 +13014,12 @@ pub unsafe extern "C" fn oxi_ecdsa_p256_private_key_public_key(
 ///
 /// # Safety
 ///
-/// `key` must be a live handle from
-/// [`oxi_ecdsa_p256_private_key_new_generate`]. `drbg` must be a
-/// live, instantiated handle from [`oxi_hmac_drbg_sha256_new`] +
-/// [`oxi_hmac_drbg_sha256_instantiate_from_module`]; the caller MUST serialise
-/// concurrent calls on the same `drbg` pointer, because every call
-/// mutates the DRBG's state. `msg_ptr` must be valid for `msg_len` bytes.
-/// `sig_out` must be a non-NULL writable pointer to ≥64 bytes.
+/// `key` must be NULL or a live handle from
+/// [`oxi_ecdsa_p256_private_key_new_generate`]. `drbg` must be NULL or a
+/// live handle from [`oxi_hmac_drbg_sha256_new`]; the caller MUST serialise
+/// concurrent calls on the same `drbg` pointer, because every call mutates
+/// the DRBG's state. A non-NULL `msg_ptr` must be valid for reads of
+/// `msg_len` bytes, and a non-NULL `sig_out` for writes of 64 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ecdsa_p256_private_key_sign_sha256(
     key: *const OxiEcdsaP256PrivateKey,
@@ -13034,17 +13078,17 @@ pub unsafe extern "C" fn oxi_ecdsa_p256_private_key_sign_sha256(
 /// `NotOperational = 1` when the module is not operational;
 /// `AlgorithmRestricted = 6` when the active
 /// profile does not admit ECDSA P-384 key generation; the DRBG's codes
-/// when it produces no output; `RbgOutputRejected = 35` when the scalar
+/// when it produces no output (`Busy = 32`, `EntropyUnavailable = 33`,
+/// `NotOperational = 1`); `RbgOutputRejected = 35` when the scalar
 /// sampler has rejected 64 draws; and `ConditionalTestFailed = 3` when the
 /// pairwise consistency test fails, after which the module is in its
 /// error state. On any failure `*out_key` is unchanged.
 ///
 /// # Safety
 ///
-/// `drbg` must be a live, instantiated handle from
-/// [`oxi_hmac_drbg_sha256_new`] +
-/// [`oxi_hmac_drbg_sha256_instantiate_from_module`]. `out_key` must be a
-/// non-NULL writable pointer to a `*mut OxiEcdsaP384PrivateKey`.
+/// `drbg` must be NULL or a live handle from [`oxi_hmac_drbg_sha256_new`],
+/// not in use by another call. `out_key` must be NULL or valid for the
+/// write of one `*mut OxiEcdsaP384PrivateKey`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ecdsa_p384_private_key_new_generate(
     drbg: *mut crate::drbg::OxiHmacDrbgSha256,
@@ -13104,9 +13148,9 @@ pub unsafe extern "C" fn oxi_ecdsa_p384_private_key_free(key: *mut OxiEcdsaP384P
 ///
 /// # Safety
 ///
-/// `key` must be a live handle from
-/// [`oxi_ecdsa_p384_private_key_new_generate`]. `public_key_out`
-/// must be a non-NULL writable pointer to ≥97 bytes.
+/// `key` must be NULL or a live handle from
+/// [`oxi_ecdsa_p384_private_key_new_generate`]. `public_key_out` must be
+/// NULL or valid for writes of 97 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ecdsa_p384_private_key_public_key(
     key: *const OxiEcdsaP384PrivateKey,
@@ -13153,10 +13197,8 @@ pub unsafe extern "C" fn oxi_ecdsa_p384_private_key_public_key(
 /// in its error state; `NotOperational = 1` when the module leaves the
 /// operational state during the call. Returns `OxiResult::NotOperational
 /// = 1` if the FIPS module is not in the `Operational` state.
-/// Returns `OxiResult::AlgorithmRestricted = 6` if the active
-/// algorithm profile blocks ECDSA-P384 sign (a profile MAY allow
-/// `EcdsaP384Keygen` but block `EcdsaP384Sign`, in which case
-/// `_new_generate` succeeds but this fn returns 6).
+/// Returns `OxiResult::AlgorithmRestricted = 6` if the active profile does
+/// not admit ECDSA P-384 signing.
 ///
 /// Returns `OxiResult::Uninstantiated = 8` if the DRBG handle has no
 /// current instantiation, and `OxiResult::InvalidInput = 5` if it was
@@ -13164,12 +13206,12 @@ pub unsafe extern "C" fn oxi_ecdsa_p384_private_key_public_key(
 ///
 /// # Safety
 ///
-/// `key` must be a live handle from
-/// [`oxi_ecdsa_p384_private_key_new_generate`]. `drbg` must be a
-/// live, instantiated DRBG handle; serialise concurrent calls per
-/// the per-call-mutating-handle thread-safety contract.
-/// `msg_ptr` must be valid for `msg_len` bytes. `sig_out` must be a
-/// non-NULL writable pointer to ≥96 bytes.
+/// `key` must be NULL or a live handle from
+/// [`oxi_ecdsa_p384_private_key_new_generate`]. `drbg` must be NULL or a
+/// live handle from [`oxi_hmac_drbg_sha256_new`]; the caller MUST serialise
+/// concurrent calls on the same `drbg` pointer, because every call mutates
+/// the DRBG's state. A non-NULL `msg_ptr` must be valid for reads of
+/// `msg_len` bytes, and a non-NULL `sig_out` for writes of 96 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_ecdsa_p384_private_key_sign_sha384(
     key: *const OxiEcdsaP384PrivateKey,
@@ -13269,7 +13311,7 @@ impl OxiRsaPrivateKey4096 {
 /// then running the IG 10.3.A pairwise consistency test on the CRT
 /// path (sign a fixed probe, verify with the public exponent) before
 /// returning. `e` must be odd and in `[65537, 2^64)`; in practice, pass
-/// `65537` (F4).
+/// `65537`.
 ///
 /// On success, writes a heap-allocated handle pointer through
 /// `out_key` and returns `OxiResult::Ok = 0`. The caller owns the
@@ -13283,7 +13325,8 @@ impl OxiRsaPrivateKey4096 {
 /// `AlgorithmRestricted = 6` when the active
 /// profile does not admit RSA-2048 key generation; `InvalidInput = 5`
 /// when `e` is even or below 65537 (unproven: no test separates the two
-/// conditions); the DRBG's codes when it produces no output; `InvalidInput = 5` when prime
+/// conditions); the DRBG's codes when it produces no output (`Busy = 32`,
+/// `EntropyUnavailable = 33`, `NotOperational = 1`); `InvalidInput = 5` when prime
 /// sampling exceeds its retry budget; and
 /// `ConditionalTestFailed = 3` when the pairwise consistency test fails,
 /// after which the module is in its error state. On any failure
@@ -13291,10 +13334,9 @@ impl OxiRsaPrivateKey4096 {
 ///
 /// # Safety
 ///
-/// `drbg` must be a live, instantiated handle from
-/// [`oxi_hmac_drbg_sha256_new`] +
-/// [`oxi_hmac_drbg_sha256_instantiate_from_module`]. `out_key` must be a non-NULL
-/// writable pointer to a `*mut OxiRsaPrivateKey2048`.
+/// `drbg` must be NULL or a live handle from [`oxi_hmac_drbg_sha256_new`],
+/// not in use by another call. `out_key` must be NULL or valid for the
+/// write of one `*mut OxiRsaPrivateKey2048`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_rsa_2048_private_key_new_generate(
     drbg: *mut crate::drbg::OxiHmacDrbgSha256,
@@ -13350,8 +13392,8 @@ pub unsafe extern "C" fn oxi_rsa_2048_private_key_free(key: *mut OxiRsaPrivateKe
 ///
 /// # Safety
 ///
-/// `key` must be a live handle. `modulus_out` must be a non-NULL
-/// writable pointer to ≥256 bytes.
+/// `key` must be NULL or a live handle. `modulus_out` must be NULL or valid
+/// for writes of 256 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_rsa_2048_modulus(
     key: *const OxiRsaPrivateKey2048,
@@ -13387,8 +13429,8 @@ pub unsafe extern "C" fn oxi_rsa_2048_modulus(
 ///
 /// # Safety
 ///
-/// `key` must be a live handle. `e_out` must be a non-NULL writable
-/// pointer to a `uint64_t`.
+/// `key` must be NULL or a live handle. `e_out` must be NULL or valid for
+/// the write of one `uint64_t`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_rsa_2048_public_exponent(
     key: *const OxiRsaPrivateKey2048,
@@ -13424,9 +13466,9 @@ pub unsafe extern "C" fn oxi_rsa_2048_public_exponent(
 ///
 /// # Safety
 ///
-/// `key` must be a live handle. `msg_ptr` must be valid for
-/// `msg_len` bytes. `sig_out` must be a non-NULL writable pointer
-/// to ≥256 bytes.
+/// `key` must be NULL or a live handle. A non-NULL `msg_ptr` must be valid
+/// for reads of `msg_len` bytes, and a non-NULL `sig_out` for writes of 256
+/// bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_rsa_2048_sign_pkcs1_v15_sha256(
     key: *const OxiRsaPrivateKey2048,
@@ -13469,18 +13511,17 @@ pub unsafe extern "C" fn oxi_rsa_2048_sign_pkcs1_v15_sha256(
 /// `NotOperational = 1` outside the `Operational` state, including for a
 /// handle created before the module entered `Error`;
 /// `AlgorithmRestricted = 6` if the active profile does not admit RSA-2048
-/// PSS signing; the DRBG's codes when it produces no output; or
-/// `InvalidInput = 5` if the signing primitive rejects the key. The
-/// signature is written only on success.
+/// PSS signing; the DRBG's codes when it produces no output (`Busy = 32`,
+/// `EntropyUnavailable = 33`, `NotOperational = 1`); or `InvalidInput = 5`
+/// if the signing primitive rejects the key. The signature is written only
+/// on success.
 ///
 /// # Safety
 ///
-/// `key` must be a live handle. `drbg` must be a live, instantiated
-/// DRBG handle; the caller MUST serialise concurrent calls on the
-/// same `drbg` pointer, because every call mutates the DRBG's
-/// state. `msg_ptr` must
-/// be valid for `msg_len` bytes. `sig_out` must be a non-NULL
-/// writable pointer to ≥256 bytes.
+/// `key` and `drbg` must each be NULL or a live handle; the caller MUST
+/// serialise concurrent calls on the same `drbg` pointer, because every call
+/// mutates the DRBG's state. A non-NULL `msg_ptr` must be valid for reads of
+/// `msg_len` bytes, and a non-NULL `sig_out` for writes of 256 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_rsa_2048_sign_pss_sha256(
     key: *const OxiRsaPrivateKey2048,
@@ -13531,17 +13572,21 @@ pub unsafe extern "C" fn oxi_rsa_2048_sign_pss_sha256(
 /// `InvalidInput = 5` if it was instantiated by another process, both
 /// checked before the module state; `NotOperational = 1` if the module is
 /// not operational; `AlgorithmRestricted = 6` if the active profile does
-/// not admit RSA-2048 OAEP; the DRBG's codes when it produces no output;
-/// or `InvalidInput = 5` if the modulus is rejected or `msg_len` exceeds
+/// not admit RSA-2048 OAEP; the DRBG's codes when it produces no output
+/// (`Busy = 32`, `EntropyUnavailable = 33`, `NotOperational = 1`); or
+/// `InvalidInput = 5` if the modulus is rejected or `msg_len` exceeds
 /// 190. The ciphertext is written only on success.
+///
+/// `e` is not checked: it must be odd and at least 65537. With `e = 1` the
+/// output is the encoded message, which anyone can decode.
 ///
 /// # Safety
 ///
-/// `drbg` must be a live, instantiated DRBG handle. `n_ptr` must
-/// point to a 256-byte big-endian modulus. `label_ptr` must be valid
-/// for `label_len` bytes (use `NULL`/`0` for the empty label).
-/// `msg_ptr` must be valid for `msg_len` bytes; `msg_len` must be
-/// ≤ 190. `ct_out` must be a non-NULL writable pointer to ≥256 bytes.
+/// `drbg` must be NULL or a live handle, not in use by another call. Each
+/// other non-NULL pointer must be valid: `n_ptr` for reads of 256 bytes, the
+/// big-endian modulus; `label_ptr` for reads of `label_len` bytes (use
+/// `NULL`/`0` for the empty label); `msg_ptr` for reads of `msg_len` bytes;
+/// and `ct_out` for writes of 256 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_rsa_2048_oaep_encrypt_sha256(
     drbg: *mut crate::drbg::OxiHmacDrbgSha256,
@@ -13604,20 +13649,21 @@ pub unsafe extern "C" fn oxi_rsa_2048_oaep_encrypt_sha256(
 /// `label_len` exceeds `PTRDIFF_MAX`; `NotOperational = 1` outside the
 /// `Operational` state, including for a handle created before the module
 /// entered `Error`; or `AlgorithmRestricted = 6` if the active profile
-/// does not admit RSA-2048 OAEP. A ciphertext not below the modulus and all
-/// OAEP decode failures (bad `Y` byte, `lHash'` mismatch, malformed `PS`,
-/// missing `0x01` delimiter, wrong label) return `InvalidInput = 5`, whichever check failed. That their
-/// timing does not distinguish the checks is unproven: the timing test
-/// measures valid encodings only. Nothing is written to `out_ptr` or
+/// does not admit RSA-2048 OAEP. A ciphertext not below the modulus, a
+/// private-key operation whose result fails its check against the public
+/// key, and all OAEP decode failures (bad `Y` byte, `lHash'` mismatch,
+/// malformed `PS`, missing `0x01` delimiter, wrong label) return
+/// `InvalidInput = 5`, whichever check failed. That their timing does not
+/// distinguish the checks is unproven: the timing test measures valid
+/// encodings only. Nothing is written to `out_ptr` or
 /// `out_actual_len` on a failure.
 ///
 /// # Safety
 ///
-/// `key` must be a live handle. `label_ptr` must be valid for
-/// `label_len` bytes. `ct_ptr` must point to exactly 256 bytes.
-/// `out_ptr` must be a non-NULL writable pointer to ≥`out_max_len`
-/// bytes; `out_max_len` must be ≥ 190. `out_actual_len` must be a
-/// non-NULL writable pointer to a `uintptr_t`.
+/// `key` must be NULL or a live handle. Each other non-NULL pointer must be
+/// valid: `label_ptr` for reads of `label_len` bytes, `ct_ptr` for reads of
+/// 256 bytes, `out_ptr` for writes of `out_max_len` bytes, and
+/// `out_actual_len` for the write of one `uintptr_t`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_rsa_2048_oaep_decrypt_sha256(
     key: *const OxiRsaPrivateKey2048,
@@ -13678,7 +13724,7 @@ pub unsafe extern "C" fn oxi_rsa_2048_oaep_decrypt_sha256(
 /// Miller-Rabin test, on `drbg`, then running
 /// the IG 10.3.A pairwise consistency test on the CRT path before
 /// returning. `e` must be odd and in `[65537, 2^64)`; in practice, pass
-/// `65537` (F4).
+/// `65537`.
 ///
 /// On success, writes a heap-allocated handle pointer through `out_key`
 /// and returns `OxiResult::Ok = 0`. The caller owns the handle and MUST
@@ -13691,8 +13737,10 @@ pub unsafe extern "C" fn oxi_rsa_2048_oaep_decrypt_sha256(
 /// `NotOperational = 1` when the module is not operational;
 /// `AlgorithmRestricted = 6` when the active
 /// profile does not admit RSA-3072 key generation; `InvalidInput = 5`
-/// when `e` is even or below 65537 (unproven: no test passes such an `e`);
-/// the DRBG's codes when it produces no output; `InvalidInput = 5` when prime
+/// when `e` is even or below 65537 (unproven: the tests of the refusal do
+/// not check the code); the DRBG's codes when it produces no output
+/// (`Busy = 32`, `EntropyUnavailable = 33`, `NotOperational = 1`);
+/// `InvalidInput = 5` when prime
 /// sampling exceeds its retry budget; and
 /// `ConditionalTestFailed = 3` when the pairwise consistency test fails,
 /// after which the module is in its error state. On any failure
@@ -13700,10 +13748,9 @@ pub unsafe extern "C" fn oxi_rsa_2048_oaep_decrypt_sha256(
 ///
 /// # Safety
 ///
-/// `drbg` must be a live, instantiated handle from
-/// [`oxi_hmac_drbg_sha256_new`] +
-/// [`oxi_hmac_drbg_sha256_instantiate_from_module`]. `out_key` must be a
-/// non-NULL writable pointer to a `*mut OxiRsaPrivateKey3072`.
+/// `drbg` must be NULL or a live handle from [`oxi_hmac_drbg_sha256_new`],
+/// not in use by another call. `out_key` must be NULL or valid for the
+/// write of one `*mut OxiRsaPrivateKey3072`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_rsa_3072_private_key_new_generate(
     drbg: *mut crate::drbg::OxiHmacDrbgSha256,
@@ -13759,8 +13806,8 @@ pub unsafe extern "C" fn oxi_rsa_3072_private_key_free(key: *mut OxiRsaPrivateKe
 ///
 /// # Safety
 ///
-/// `key` must be a live handle. `modulus_out` must be a non-NULL
-/// writable pointer to ≥384 bytes.
+/// `key` must be NULL or a live handle. `modulus_out` must be NULL or valid
+/// for writes of 384 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_rsa_3072_modulus(
     key: *const OxiRsaPrivateKey3072,
@@ -13796,8 +13843,8 @@ pub unsafe extern "C" fn oxi_rsa_3072_modulus(
 ///
 /// # Safety
 ///
-/// `key` must be a live handle. `e_out` must be a non-NULL writable
-/// pointer to a `uint64_t`.
+/// `key` must be NULL or a live handle. `e_out` must be NULL or valid for
+/// the write of one `uint64_t`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_rsa_3072_public_exponent(
     key: *const OxiRsaPrivateKey3072,
@@ -13832,8 +13879,9 @@ pub unsafe extern "C" fn oxi_rsa_3072_public_exponent(
 ///
 /// # Safety
 ///
-/// `key` must be a live handle. `msg_ptr` must be valid for `msg_len`
-/// bytes. `sig_out` must be a non-NULL writable pointer to ≥384 bytes.
+/// `key` must be NULL or a live handle. A non-NULL `msg_ptr` must be valid
+/// for reads of `msg_len` bytes, and a non-NULL `sig_out` for writes of 384
+/// bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_rsa_3072_sign_pkcs1_v15_sha256(
     key: *const OxiRsaPrivateKey3072,
@@ -13876,17 +13924,17 @@ pub unsafe extern "C" fn oxi_rsa_3072_sign_pkcs1_v15_sha256(
 /// `NotOperational = 1` outside the `Operational` state, including for a
 /// handle created before the module entered `Error`;
 /// `AlgorithmRestricted = 6` if the active profile does not admit RSA-3072
-/// PSS signing; the DRBG's codes when it produces no output; or
-/// `InvalidInput = 5` if the signing primitive rejects the key. The
-/// signature is written only on success.
+/// PSS signing; the DRBG's codes when it produces no output (`Busy = 32`,
+/// `EntropyUnavailable = 33`, `NotOperational = 1`); or `InvalidInput = 5`
+/// if the signing primitive rejects the key. The signature is written only
+/// on success.
 ///
 /// # Safety
 ///
-/// `key` must be a live handle. `drbg` must be a live, instantiated DRBG
-/// handle; the caller MUST serialise concurrent calls on the same `drbg`
-/// pointer, because every call mutates the DRBG's state. `msg_ptr` must be
-/// valid for `msg_len` bytes. `sig_out` must be a non-NULL writable
-/// pointer to ≥384 bytes.
+/// `key` and `drbg` must each be NULL or a live handle; the caller MUST
+/// serialise concurrent calls on the same `drbg` pointer, because every call
+/// mutates the DRBG's state. A non-NULL `msg_ptr` must be valid for reads of
+/// `msg_len` bytes, and a non-NULL `sig_out` for writes of 384 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_rsa_3072_sign_pss_sha256(
     key: *const OxiRsaPrivateKey3072,
@@ -13936,17 +13984,21 @@ pub unsafe extern "C" fn oxi_rsa_3072_sign_pss_sha256(
 /// `InvalidInput = 5` if it was instantiated by another process, both
 /// checked before the module state; `NotOperational = 1` if the module is
 /// not operational; `AlgorithmRestricted = 6` if the active profile does
-/// not admit RSA-3072 OAEP; the DRBG's codes when it produces no output;
-/// or `InvalidInput = 5` if the modulus is rejected or `msg_len` exceeds
+/// not admit RSA-3072 OAEP; the DRBG's codes when it produces no output
+/// (`Busy = 32`, `EntropyUnavailable = 33`, `NotOperational = 1`); or
+/// `InvalidInput = 5` if the modulus is rejected or `msg_len` exceeds
 /// 318. The ciphertext is written only on success.
+///
+/// `e` is not checked: it must be odd and at least 65537. With `e = 1` the
+/// output is the encoded message, which anyone can decode.
 ///
 /// # Safety
 ///
-/// `drbg` must be a live, instantiated DRBG handle. `n_ptr` must point to
-/// a 384-byte big-endian modulus. `label_ptr` must be valid for
-/// `label_len` bytes (use `NULL`/`0` for the empty label). `msg_ptr` must
-/// be valid for `msg_len` bytes; `msg_len` must be ≤ 318. `ct_out` must be
-/// a non-NULL writable pointer to ≥384 bytes.
+/// `drbg` must be NULL or a live handle, not in use by another call. Each
+/// other non-NULL pointer must be valid: `n_ptr` for reads of 384 bytes, the
+/// big-endian modulus; `label_ptr` for reads of `label_len` bytes (use
+/// `NULL`/`0` for the empty label); `msg_ptr` for reads of `msg_len` bytes;
+/// and `ct_out` for writes of 384 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_rsa_3072_oaep_encrypt_sha256(
     drbg: *mut crate::drbg::OxiHmacDrbgSha256,
@@ -14009,20 +14061,21 @@ pub unsafe extern "C" fn oxi_rsa_3072_oaep_encrypt_sha256(
 /// `label_len` exceeds `PTRDIFF_MAX`; `NotOperational = 1` outside the
 /// `Operational` state, including for a handle created before the module
 /// entered `Error`; or `AlgorithmRestricted = 6` if the active profile
-/// does not admit RSA-3072 OAEP. A ciphertext not below the modulus and all
-/// OAEP decode failures (bad `Y` byte, `lHash'` mismatch, malformed `PS`,
-/// missing `0x01` delimiter, wrong label) return `InvalidInput = 5`, whichever check failed. That their
-/// timing does not distinguish the checks is unproven: the timing test
-/// measures valid encodings only. Nothing is written to `out_ptr` or
+/// does not admit RSA-3072 OAEP. A ciphertext not below the modulus, a
+/// private-key operation whose result fails its check against the public
+/// key, and all OAEP decode failures (bad `Y` byte, `lHash'` mismatch,
+/// malformed `PS`, missing `0x01` delimiter, wrong label) return
+/// `InvalidInput = 5`, whichever check failed. That their timing does not
+/// distinguish the checks is unproven: the timing test measures valid
+/// encodings only. Nothing is written to `out_ptr` or
 /// `out_actual_len` on a failure.
 ///
 /// # Safety
 ///
-/// `key` must be a live handle. `label_ptr` must be valid for
-/// `label_len` bytes. `ct_ptr` must point to exactly 384 bytes.
-/// `out_ptr` must be a non-NULL writable pointer to ≥`out_max_len`
-/// bytes; `out_max_len` must be ≥ 318. `out_actual_len` must be a
-/// non-NULL writable pointer to a `uintptr_t`.
+/// `key` must be NULL or a live handle. Each other non-NULL pointer must be
+/// valid: `label_ptr` for reads of `label_len` bytes, `ct_ptr` for reads of
+/// 384 bytes, `out_ptr` for writes of `out_max_len` bytes, and
+/// `out_actual_len` for the write of one `uintptr_t`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_rsa_3072_oaep_decrypt_sha256(
     key: *const OxiRsaPrivateKey3072,
@@ -14083,7 +14136,7 @@ pub unsafe extern "C" fn oxi_rsa_3072_oaep_decrypt_sha256(
 /// Miller-Rabin test, on `drbg`, then running
 /// the IG 10.3.A pairwise consistency test on the CRT path before
 /// returning. `e` must be odd and in `[65537, 2^64)`; in practice, pass
-/// `65537` (F4).
+/// `65537`.
 ///
 /// On success, writes a heap-allocated handle pointer through `out_key`
 /// and returns `OxiResult::Ok = 0`. The caller owns the handle and MUST
@@ -14096,8 +14149,10 @@ pub unsafe extern "C" fn oxi_rsa_3072_oaep_decrypt_sha256(
 /// `NotOperational = 1` when the module is not operational;
 /// `AlgorithmRestricted = 6` when the active
 /// profile does not admit RSA-4096 key generation; `InvalidInput = 5`
-/// when `e` is even or below 65537 (unproven: no test passes such an `e`);
-/// the DRBG's codes when it produces no output; `InvalidInput = 5` when prime
+/// when `e` is even or below 65537 (unproven: the tests of the refusal do
+/// not check the code); the DRBG's codes when it produces no output
+/// (`Busy = 32`, `EntropyUnavailable = 33`, `NotOperational = 1`);
+/// `InvalidInput = 5` when prime
 /// sampling exceeds its retry budget; and
 /// `ConditionalTestFailed = 3` when the pairwise consistency test fails,
 /// after which the module is in its error state. On any failure
@@ -14105,10 +14160,9 @@ pub unsafe extern "C" fn oxi_rsa_3072_oaep_decrypt_sha256(
 ///
 /// # Safety
 ///
-/// `drbg` must be a live, instantiated handle from
-/// [`oxi_hmac_drbg_sha256_new`] +
-/// [`oxi_hmac_drbg_sha256_instantiate_from_module`]. `out_key` must be a
-/// non-NULL writable pointer to a `*mut OxiRsaPrivateKey4096`.
+/// `drbg` must be NULL or a live handle from [`oxi_hmac_drbg_sha256_new`],
+/// not in use by another call. `out_key` must be NULL or valid for the
+/// write of one `*mut OxiRsaPrivateKey4096`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_rsa_4096_private_key_new_generate(
     drbg: *mut crate::drbg::OxiHmacDrbgSha256,
@@ -14164,8 +14218,8 @@ pub unsafe extern "C" fn oxi_rsa_4096_private_key_free(key: *mut OxiRsaPrivateKe
 ///
 /// # Safety
 ///
-/// `key` must be a live handle. `modulus_out` must be a non-NULL
-/// writable pointer to ≥512 bytes.
+/// `key` must be NULL or a live handle. `modulus_out` must be NULL or valid
+/// for writes of 512 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_rsa_4096_modulus(
     key: *const OxiRsaPrivateKey4096,
@@ -14201,8 +14255,8 @@ pub unsafe extern "C" fn oxi_rsa_4096_modulus(
 ///
 /// # Safety
 ///
-/// `key` must be a live handle. `e_out` must be a non-NULL writable
-/// pointer to a `uint64_t`.
+/// `key` must be NULL or a live handle. `e_out` must be NULL or valid for
+/// the write of one `uint64_t`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_rsa_4096_public_exponent(
     key: *const OxiRsaPrivateKey4096,
@@ -14237,8 +14291,9 @@ pub unsafe extern "C" fn oxi_rsa_4096_public_exponent(
 ///
 /// # Safety
 ///
-/// `key` must be a live handle. `msg_ptr` must be valid for `msg_len`
-/// bytes. `sig_out` must be a non-NULL writable pointer to ≥512 bytes.
+/// `key` must be NULL or a live handle. A non-NULL `msg_ptr` must be valid
+/// for reads of `msg_len` bytes, and a non-NULL `sig_out` for writes of 512
+/// bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_rsa_4096_sign_pkcs1_v15_sha256(
     key: *const OxiRsaPrivateKey4096,
@@ -14281,17 +14336,17 @@ pub unsafe extern "C" fn oxi_rsa_4096_sign_pkcs1_v15_sha256(
 /// `NotOperational = 1` outside the `Operational` state, including for a
 /// handle created before the module entered `Error`;
 /// `AlgorithmRestricted = 6` if the active profile does not admit RSA-4096
-/// PSS signing; the DRBG's codes when it produces no output; or
-/// `InvalidInput = 5` if the signing primitive rejects the key. The
-/// signature is written only on success.
+/// PSS signing; the DRBG's codes when it produces no output (`Busy = 32`,
+/// `EntropyUnavailable = 33`, `NotOperational = 1`); or `InvalidInput = 5`
+/// if the signing primitive rejects the key. The signature is written only
+/// on success.
 ///
 /// # Safety
 ///
-/// `key` must be a live handle. `drbg` must be a live, instantiated DRBG
-/// handle; the caller MUST serialise concurrent calls on the same `drbg`
-/// pointer, because every call mutates the DRBG's state. `msg_ptr` must be
-/// valid for `msg_len` bytes. `sig_out` must be a non-NULL writable
-/// pointer to ≥512 bytes.
+/// `key` and `drbg` must each be NULL or a live handle; the caller MUST
+/// serialise concurrent calls on the same `drbg` pointer, because every call
+/// mutates the DRBG's state. A non-NULL `msg_ptr` must be valid for reads of
+/// `msg_len` bytes, and a non-NULL `sig_out` for writes of 512 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_rsa_4096_sign_pss_sha256(
     key: *const OxiRsaPrivateKey4096,
@@ -14341,17 +14396,21 @@ pub unsafe extern "C" fn oxi_rsa_4096_sign_pss_sha256(
 /// `InvalidInput = 5` if it was instantiated by another process, both
 /// checked before the module state; `NotOperational = 1` if the module is
 /// not operational; `AlgorithmRestricted = 6` if the active profile does
-/// not admit RSA-4096 OAEP; the DRBG's codes when it produces no output;
-/// or `InvalidInput = 5` if the modulus is rejected or `msg_len` exceeds
+/// not admit RSA-4096 OAEP; the DRBG's codes when it produces no output
+/// (`Busy = 32`, `EntropyUnavailable = 33`, `NotOperational = 1`); or
+/// `InvalidInput = 5` if the modulus is rejected or `msg_len` exceeds
 /// 446. The ciphertext is written only on success.
+///
+/// `e` is not checked: it must be odd and at least 65537. With `e = 1` the
+/// output is the encoded message, which anyone can decode.
 ///
 /// # Safety
 ///
-/// `drbg` must be a live, instantiated DRBG handle. `n_ptr` must point to
-/// a 512-byte big-endian modulus. `label_ptr` must be valid for
-/// `label_len` bytes (use `NULL`/`0` for the empty label). `msg_ptr` must
-/// be valid for `msg_len` bytes; `msg_len` must be ≤ 446. `ct_out` must be
-/// a non-NULL writable pointer to ≥512 bytes.
+/// `drbg` must be NULL or a live handle, not in use by another call. Each
+/// other non-NULL pointer must be valid: `n_ptr` for reads of 512 bytes, the
+/// big-endian modulus; `label_ptr` for reads of `label_len` bytes (use
+/// `NULL`/`0` for the empty label); `msg_ptr` for reads of `msg_len` bytes;
+/// and `ct_out` for writes of 512 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_rsa_4096_oaep_encrypt_sha256(
     drbg: *mut crate::drbg::OxiHmacDrbgSha256,
@@ -14414,20 +14473,21 @@ pub unsafe extern "C" fn oxi_rsa_4096_oaep_encrypt_sha256(
 /// `label_len` exceeds `PTRDIFF_MAX`; `NotOperational = 1` outside the
 /// `Operational` state, including for a handle created before the module
 /// entered `Error`; or `AlgorithmRestricted = 6` if the active profile
-/// does not admit RSA-4096 OAEP. A ciphertext not below the modulus and all
-/// OAEP decode failures (bad `Y` byte, `lHash'` mismatch, malformed `PS`,
-/// missing `0x01` delimiter, wrong label) return `InvalidInput = 5`, whichever check failed. That their
-/// timing does not distinguish the checks is unproven: the timing test
-/// measures valid encodings only. Nothing is written to `out_ptr` or
+/// does not admit RSA-4096 OAEP. A ciphertext not below the modulus, a
+/// private-key operation whose result fails its check against the public
+/// key, and all OAEP decode failures (bad `Y` byte, `lHash'` mismatch,
+/// malformed `PS`, missing `0x01` delimiter, wrong label) return
+/// `InvalidInput = 5`, whichever check failed. That their timing does not
+/// distinguish the checks is unproven: the timing test measures valid
+/// encodings only. Nothing is written to `out_ptr` or
 /// `out_actual_len` on a failure.
 ///
 /// # Safety
 ///
-/// `key` must be a live handle. `label_ptr` must be valid for
-/// `label_len` bytes. `ct_ptr` must point to exactly 512 bytes.
-/// `out_ptr` must be a non-NULL writable pointer to ≥`out_max_len`
-/// bytes; `out_max_len` must be ≥ 446. `out_actual_len` must be a
-/// non-NULL writable pointer to a `uintptr_t`.
+/// `key` must be NULL or a live handle. Each other non-NULL pointer must be
+/// valid: `label_ptr` for reads of `label_len` bytes, `ct_ptr` for reads of
+/// 512 bytes, `out_ptr` for writes of `out_max_len` bytes, and
+/// `out_actual_len` for the write of one `uintptr_t`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_rsa_4096_oaep_decrypt_sha256(
     key: *const OxiRsaPrivateKey4096,
@@ -14693,7 +14753,7 @@ mod kat_tests {
     ];
 
     /// The names of the integrity and algorithm self-tests the most recent
-    /// `oxi_init` passed to the module.
+    /// initialiser passed to the module.
     static PASSED: Mutex<Option<(Vec<&'static str>, Vec<&'static str>)>> = Mutex::new(None);
 
     /// The profile and the setting the most recent initialiser passed to the

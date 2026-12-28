@@ -1,9 +1,10 @@
-//! The ML-DSA and ML-KEM key generation, key expansion and encapsulation
-//! symbols, and the SLH-DSA key generation symbols that take a DRBG handle,
-//! driven through the C interface. The tests that need the module under the
-//! `Unrestricted` profile share one initialisation. Each test that selects
-//! another profile, takes the module out of the operational state, or arms a
-//! process-wide seam runs in a process of its own.
+//! The ML-DSA and ML-KEM key generation, key expansion, encapsulation and
+//! decapsulation symbols, the SLH-DSA key generation symbols that take a
+//! DRBG handle, and the pairwise consistency test failures of every family
+//! `oxi_test_corrupt_next_key` arms, driven through the C interface. Tests
+//! that need only the `Unrestricted` profile share one initialisation. Each
+//! test that selects another profile, takes the module out of the operational
+//! state, or arms a process-wide seam runs in a process of its own.
 
 #![allow(
     clippy::panic,
@@ -548,9 +549,9 @@ fn overlapping_seed_and_shared_secret_outputs_return_5() {
         assert_eq!(rc, 0);
         let (rc, _, mut ct) = encaps(kem, &ek, h);
         assert_eq!(rc, 0);
+        let (dp, cp) = (dk.as_mut_ptr(), ct.as_mut_ptr());
         // SAFETY: `dk` and `ct` are locals of their stated lengths, and every
         // `ss_out` passed lies inside one of them.
-        let (dp, cp) = (dk.as_mut_ptr(), ct.as_mut_ptr());
         unsafe {
             assert_eq!((kem.decaps)(dp.cast_const(), cp.cast_const(), dp), 5);
             assert_eq!((kem.decaps)(dp.cast_const(), cp.cast_const(), cp), 5);
@@ -751,8 +752,8 @@ slh_dsa_draw_failure_tests! {
     11 => slh_dsa_keygen_rbg_reseed_33_shake_256f, slh_dsa_keygen_rbg_draw_1_shake_256f;
 }
 
-/// Another thread holds the seed path while the first draw's automatic
-/// reseed waits on it: key generation returns `Busy = 32`, writes nothing
+/// The seed path is held, as another thread would hold it, while the first
+/// draw's automatic reseed waits on it: key generation returns `Busy = 32`, writes nothing
 /// and leaves the module operational, so the twelve run in one process.
 /// The hold is process-wide, so that process is not shared with other tests.
 /// Control: once the hold is released, the same handle generates a pair.
@@ -869,8 +870,8 @@ fn every_null_required_pointer_returns_10() {
     free(h);
 }
 
-/// The order around the §7.2 check: a busy handle is reported before a bad
-/// `ek`, and a bad `ek` before a weak handle.
+/// The order around the encapsulation key check of FIPS 203 §7.2: a busy
+/// handle is reported before a bad `ek`, and a bad `ek` before a weak handle.
 #[test]
 fn bad_ek_is_checked_after_the_hold_and_before_the_strength() {
     init(AlgorithmProfile::Unrestricted);
@@ -959,7 +960,7 @@ fn expand_key_reproduces_the_acvp_vectors() {
 #[cfg(feature = "fault-injection")]
 type Arm = extern "C" fn();
 
-/// Arms every family at once, through the exported all-families function.
+/// Arms the five families that `oxi_test_corrupt_next_key` covers.
 #[cfg(feature = "fault-injection")]
 extern "C" fn arm_all() {
     crate::test_api::oxi_test_corrupt_next_key(1);
@@ -1111,8 +1112,8 @@ fn ml_kem_expand_key_pct_failure_returns_3_then_1() {
     }
 }
 
-/// `oxi_test_corrupt_next_key(0)` after arming leaves every family's next
-/// key generation on its production path.
+/// `oxi_test_corrupt_next_key(0)` after arming leaves the next key
+/// generation of each of the five families it covers on its production path.
 #[cfg(feature = "fault-injection")]
 #[test]
 fn disarming_every_family_restores_key_generation() {
@@ -1133,8 +1134,8 @@ fn disarming_every_family_restores_key_generation() {
     unsafe { oxi_hmac_drbg_sha256_free(typed) };
 }
 
-/// A typed HMAC_DRBG-SHA-256 handle seeded by the module, as the classical
-/// key generation functions take.
+/// A typed HMAC_DRBG-SHA-256 handle seeded by the module, as the ECDSA and
+/// RSA key generation functions take.
 #[cfg(feature = "fault-injection")]
 fn typed_drbg() -> *mut OxiHmacDrbgSha256 {
     let mut h = ptr::null_mut();

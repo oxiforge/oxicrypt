@@ -180,7 +180,7 @@ fn shake_256_aft_round_trip() {
     );
 }
 
-/// Every HMAC variant over the ACVP cases whose key has a length
+/// Every HMAC variant over chosen ACVP cases whose key has a length
 /// `Hmac::new` accepts. The one slice holds the cases of all the variants,
 /// each naming its algorithm and test group.
 #[test]
@@ -2271,7 +2271,7 @@ fn kas_ffc_ssc_round_trip() {
     );
 }
 
-/// The OAEP slice contains two groups with different answer fields:
+/// The groups of an OAEP slice have different answer fields by direction:
 /// - encrypt (direction=encrypt) → answer field `ct`
 /// - decrypt (direction=decrypt) → answer fields `pt`, `ptLen`
 ///

@@ -150,6 +150,10 @@ macro_rules! define_rsa_wide {
 
         /// RSASSA-PKCS1-v1_5 sign via direct `m^d mod n` ladder.
         ///
+        /// Returns [`Error::InvalidInput`] if `n` is not a valid modulus of
+        /// this size, `d` is not below it, or the message is longer than
+        /// SHA-256 accepts.
+        ///
         /// Returns [`Error::NotOperational`] unless
         /// [`oxicrypt_module::require_self_test_started`] admits the call: in
         /// `Operational`, or in `SelfTest` on the thread running the power-up
@@ -191,6 +195,10 @@ macro_rules! define_rsa_wide {
         // ────────── Core PSS sign primitive ────────────────────
 
         /// RSASSA-PSS sign with caller-supplied salt.
+        ///
+        /// Returns [`Error::InvalidInput`] if `n` is not a valid modulus of
+        /// this size, `d` is not below it, or the message is longer than
+        /// SHA-256 accepts.
         ///
         /// Returns [`Error::NotOperational`] unless
         /// [`oxicrypt_module::require_self_test_started`] admits the call: in
@@ -306,6 +314,10 @@ macro_rules! define_rsa_wide {
 
         /// PKCS1v1.5 sign via CRT path.
         ///
+        /// Returns [`Error::InvalidInput`] if a key component is refused, the
+        /// signature does not verify under `(n, e)`, or the message is longer
+        /// than SHA-256 accepts.
+        ///
         /// Returns [`Error::NotOperational`] unless
         /// [`oxicrypt_module::require_self_test_started`] admits the call: in
         /// `Operational`, or in `SelfTest` on the thread running the power-up
@@ -357,6 +369,10 @@ macro_rules! define_rsa_wide {
         }
 
         /// PSS sign via CRT path.
+        ///
+        /// Returns [`Error::InvalidInput`] if a key component is refused, the
+        /// signature does not verify under `(n, e)`, or the message is longer
+        /// than SHA-256 accepts.
         ///
         /// Returns [`Error::NotOperational`] unless
         /// [`oxicrypt_module::require_self_test_started`] admits the call: in
@@ -414,6 +430,9 @@ macro_rules! define_rsa_wide {
 
         /// RSAES-OAEP encrypt with caller-supplied seed.
         ///
+        /// Returns [`Error::InvalidInput`] if `n` is not a valid modulus of
+        /// this size or `msg` is longer than `OAEP_MAX_MSG_LEN`.
+        ///
         /// Returns [`Error::NotOperational`] unless
         /// [`oxicrypt_module::require_self_test_started`] admits the call: in
         /// `Operational`, or in `SelfTest` on the thread running the power-up
@@ -453,6 +472,10 @@ macro_rules! define_rsa_wide {
         }
 
         /// RSAES-OAEP decrypt (non-CRT path).
+        ///
+        /// Writes the plaintext to `out` and returns its length. Returns
+        /// [`Error::InvalidInput`] if the key or the ciphertext is refused or
+        /// `out` is shorter than `OAEP_MAX_MSG_LEN`.
         ///
         /// Returns [`Error::NotOperational`] unless
         /// [`oxicrypt_module::require_self_test_started`] admits the call: in
@@ -497,6 +520,10 @@ macro_rules! define_rsa_wide {
         }
 
         /// RSAES-OAEP decrypt via CRT path with Bellcore.
+        ///
+        /// Writes the plaintext to `out` and returns its length. Returns
+        /// [`Error::InvalidInput`] if the key or the ciphertext is refused or
+        /// `out` is shorter than `OAEP_MAX_MSG_LEN`.
         ///
         /// Returns [`Error::NotOperational`] unless
         /// [`oxicrypt_module::require_self_test_started`] admits the call: in
@@ -670,7 +697,9 @@ macro_rules! define_rsa_wide {
                 })
             }
 
-            /// Build from raw CRT components. PCT runs on the CRT path.
+            /// Build from raw CRT components. The pairwise consistency test
+            /// runs on the CRT path. It does not use `d`, so a `d` that does
+            /// not match the other components is accepted.
             ///
             /// # Errors
             ///
@@ -782,6 +811,15 @@ macro_rules! define_rsa_wide {
             }
 
             /// Sign with RSASSA-PKCS1-v1_5 SHA-256.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`Error::NotOperational`] or
+            /// [`Error::AlgorithmRestricted`] from the gates, or
+            /// [`Error::InvalidInput`] if the handle's key is refused, if, for
+            /// a handle with CRT components, the signature does not verify
+            /// under the public key, or if the message is longer than SHA-256
+            /// accepts.
             pub fn sign_pkcs1_v15_sha256(
                 &self,
                 msg: &[u8],
@@ -807,6 +845,15 @@ macro_rules! define_rsa_wide {
             }
 
             /// Sign with RSASSA-PSS SHA-256, caller-supplied salt.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`Error::NotOperational`] or
+            /// [`Error::AlgorithmRestricted`] from the gates, or
+            /// [`Error::InvalidInput`] if the handle's key is refused, if, for
+            /// a handle with CRT components, the signature does not verify
+            /// under the public key, or if the message is longer than SHA-256
+            /// accepts.
             pub fn sign_pss_sha256_with_salt(
                 &self,
                 msg: &[u8],
@@ -846,7 +893,10 @@ macro_rules! define_rsa_wide {
             /// ([`crate::RSA_3072_RBG_STRENGTH_BITS`] or
             /// [`crate::RSA_4096_RBG_STRENGTH_BITS`]),
             /// [`Error::Rbg`] if it produces no output, or
-            /// [`Error::InvalidInput`] if the primitive rejects the key.
+            /// [`Error::InvalidInput`] if the handle's key is refused, if, for
+            /// a handle with CRT components, the signature does not verify
+            /// under the public key, or if the message is longer than SHA-256
+            /// accepts.
             pub fn sign_pss_sha256<R: oxicrypt_module::Rbg>(
                 &self,
                 drbg: &mut R,
@@ -878,7 +928,16 @@ macro_rules! define_rsa_wide {
                 }
             }
 
-            /// Decrypt an RSAES-OAEP SHA-256 ciphertext.
+            /// Decrypts an RSAES-OAEP SHA-256 ciphertext into `out`, which
+            /// must hold at least `OAEP_MAX_MSG_LEN` bytes, and returns the
+            /// length of the plaintext.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`Error::NotOperational`] or
+            /// [`Error::AlgorithmRestricted`] from the gates, or
+            /// [`Error::InvalidInput`] if `out` is too short or for any
+            /// failure of the decryption, whichever check failed.
             pub fn decrypt_oaep_sha256(
                 &self,
                 label: &[u8],
@@ -917,7 +976,8 @@ macro_rules! define_rsa_wide {
             }
 
             /// Generate a fresh keypair from `drbg`, a random bit
-            /// generator implementing [`oxicrypt_module::Rbg`].
+            /// generator implementing [`oxicrypt_module::Rbg`]. `e` must be
+            /// an odd prime in `[65537, 2^64)`.
             ///
             /// # Errors
             ///

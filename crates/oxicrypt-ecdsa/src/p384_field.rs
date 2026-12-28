@@ -136,10 +136,8 @@ impl Fp384 {
     /// Decode a big-endian 48-byte field element encoding, rejecting
     /// values `>= p`.
     ///
-    /// SEC1 §2.3.6 specifies that field elements are encoded as
-    /// fixed-width big-endian byte strings. This constructor returns
-    /// `None` for any 48-byte string that does not represent a
-    /// canonical element of `GF(p)`.
+    /// SEC1 §2.3.6: a string whose integer is not in `[0, p-1]` is invalid,
+    /// and gives `None`.
     pub(crate) fn from_bytes(bytes: &[u8; 48]) -> Option<Fp384> {
         // Parse big-endian into little-endian u64 limbs.
         let mut raw = Wiped::<6>::new(WipedLimbs::Working);
@@ -650,13 +648,7 @@ mod tests {
     }
 
     #[test]
-    fn mul_matches_python_reference() {
-        // Ground truth from Python:
-        //   p = 2**384 - 2**128 - 2**96 + 2**32 - 1
-        //   a = int("7ed62bb2e33aa24263...", 16)
-        //   b = int("c616838d8c812d3625...", 16)
-        //   (a * b) % p
-        // Two random 384-bit field elements:
+    fn mul_by_b_and_its_inverse_roundtrips() {
         let a = be([
             0x7e, 0xd6, 0x2b, 0xb2, 0xe3, 0x3a, 0xa2, 0x42, 0x63, 0x7b, 0x07, 0xbc, 0x1d, 0x48,
             0xa4, 0xc2, 0xcc, 0xbb, 0x40, 0xd3, 0xe7, 0x78, 0x87, 0xcd, 0x42, 0xa9, 0x73, 0x4c,
@@ -669,7 +661,7 @@ mod tests {
             0xb9, 0x1c, 0x81, 0x0f, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99,
             0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
         ]);
-        // We verify via the algebraic relation: a * b * b^(-1) == a
+        // a · b · b^(-1) == a
         let ab = a.mul(&b);
         let b_inv = b.invert();
         assert_eq!(ab.mul(&b_inv).to_bytes(), a.to_bytes());

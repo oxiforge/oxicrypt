@@ -22,9 +22,8 @@
 //! is split into the two classes only after the loop. The fences leave
 //! the store buffer and branch history as the preparation left them, so
 //! a class-dependent branch or store before `t0` would be measured as a
-//! difference between the classes. With a class-dependent preparation,
-//! a target that gives both classes the same instructions on the same
-//! data reported a leak in 7 of 10 runs.
+//! difference between the classes. A class-dependent preparation can
+//! therefore report a leak in a target that treats both classes alike.
 //!
 //! The counter is not cycle-accurate under frequency scaling. The two
 //! classes are interleaved in one loop, so a drift in frequency affects
@@ -54,10 +53,9 @@ pub fn strict_rerun_config(cfg: &RunConfig) -> RunConfig {
 
 /// Target primitive wrapper. The harness calls this once per
 /// measurement, passing whichever secret the class dictates.
-/// The closure must perform *exactly* the work being measured —
-/// no allocation, no Box, no dyn call per invocation — because
-/// any extra work on the measurement hot path contributes to
-/// variance.
+/// The timed call goes through this box, and includes whatever the
+/// closure does to turn the bytes into the primitive's input. Keep that
+/// short and the same for both classes, because it adds to the variance.
 ///
 /// The `&[u8]` argument is whatever "secret input" means for this
 /// target. For `mont2048::pow_secret` it's a 256-byte secret
@@ -70,8 +68,8 @@ pub type TargetFn<'a> = Box<dyn FnMut(&[u8]) + 'a>;
 /// Parameters for one [`run_target`] invocation.
 #[derive(Debug, Clone)]
 pub struct RunConfig {
-    /// Total measurements to collect (split evenly between the two
-    /// classes). Must be ≥ 16.
+    /// Total measurements to collect, split between the two classes by a
+    /// coin flip each. Must be ≥ 16.
     pub samples: usize,
     /// Number of untimed warm-up iterations before measurement
     /// begins, all on random-class inputs. Helps the CPU's branch
@@ -104,9 +102,9 @@ pub struct Measurement {
     pub ticks: u64,
 }
 
-/// xorshift64\*: small, fast, deterministic. We use this as a class-
-/// selection PRNG and also to fill the random-class secret bytes.
-/// `seed` must be non-zero.
+/// xorshift64. It chooses the class of each sample and fills the
+/// random-class input. A `seed` of 0, which would give only zeros, is
+/// replaced by a constant.
 struct XorShift64 {
     state: u64,
 }
@@ -184,6 +182,10 @@ pub type DrawFn<'a> = Box<dyn FnMut(&[u8], &mut [u8]) + 'a>;
 /// the target receives fresh PRNG bytes of the same length. The target
 /// is responsible for whatever "interpret these bytes as a secret"
 /// means for it (Scalar::from_bytes, U2048::from_be_bytes, whatever).
+///
+/// # Panics
+///
+/// As [`run_target_checked`].
 pub fn run_target(
     name: &'static str,
     fixed_secret: &[u8],
@@ -198,6 +200,10 @@ pub fn run_target(
 /// PRNG bytes, for a target whose random class is a distribution other
 /// than uniform bytes. `draw` runs on every iteration, of either class,
 /// before the counter is read.
+///
+/// # Panics
+///
+/// As [`run_target_checked`].
 pub fn run_target_drawn(
     name: &'static str,
     fixed_secret: &[u8],
@@ -211,6 +217,11 @@ pub fn run_target_drawn(
 /// [`run_target_drawn`] with `check` called after each call of the target,
 /// warm-up calls included, with the class of its input. It runs after the
 /// second read of the counter, so its time is in no sample.
+///
+/// # Panics
+///
+/// Panics when `cfg.samples` is below 16, and when a class is left with
+/// fewer than two samples ([`cropped_report`]).
 pub fn run_target_checked(
     name: &'static str,
     fixed_secret: &[u8],
@@ -238,9 +249,8 @@ pub fn run_target_checked(
     // `working_buf` through the same byte select as the fixed class.
     // Drawn straight into `working_buf`, PRNG bytes arrive as 8-byte
     // stores, and a target's first 16-byte load of them cannot be
-    // forwarded from the store buffer; that stall fell in the random class
-    // only and was measured as a leak at two of four seeds on a
-    // shift-and-XOR target.
+    // forwarded from the store buffer; that stall would fall in the random
+    // class only and be measured as a leak.
     let mut raw_buf = vec![0u8; fixed_secret.len()];
     let mut random_buf = vec![0u8; fixed_secret.len()];
 

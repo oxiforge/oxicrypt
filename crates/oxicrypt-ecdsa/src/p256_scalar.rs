@@ -124,8 +124,8 @@ impl Scalar {
     /// Decode a big-endian 32-byte scalar encoding, rejecting values
     /// `>= n`.
     ///
-    /// Per FIPS 186-5 §6.4 and SEC1 §2.3.8, an ECDSA scalar must be in
-    /// `[1, n-1]`. This constructor only enforces the upper bound;
+    /// The encoding is that of SEC1 §2.3.8. FIPS 186-5 §6.4.1 and §6.4.2
+    /// require an ECDSA scalar in `[1, n-1]`. This constructor only enforces the upper bound;
     /// callers that need to exclude zero (e.g. sign/verify) must do so
     /// themselves using [`Scalar::is_zero`].
     ///

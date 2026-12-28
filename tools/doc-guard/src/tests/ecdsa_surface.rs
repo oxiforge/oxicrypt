@@ -498,9 +498,9 @@ const BUILDS: [&[&str]; 4] = [
 ];
 
 /// Every `pub` item of the two crates is listed with its standing, and
-/// every item listed is there, without a feature and with each: the
-/// arithmetic, the decoder and the sampler have none. An item that is `pub`
-/// in a private module is reported too, since a change to that module's own
+/// every item listed is there, without a feature, with each and with both. No
+/// item of the arithmetic, the decoder or the sampler is `pub`. An item that
+/// is `pub` in a private module is reported too, since a change to that module's own
 /// visibility would put it in reach. The trait implementations that
 /// [`trait_items`] reads are held to [`TRAITS`] in the same way.
 #[test]

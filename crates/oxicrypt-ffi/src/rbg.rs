@@ -161,8 +161,8 @@ drbg_kinds!(
 /// Opaque handle to one of the nine SP 800-90A DRBGs, seeded by the module.
 ///
 /// After fork, the child inherits a copy of every handle. The copy is refused in the child with
-/// `InvalidInput = 5` until the child either constructs a new handle or re-instantiates the
-/// inherited one with `oxi_drbg_instantiate`, so parent and child never produce the same output.
+/// `InvalidInput = 5` until the child re-instantiates it with `oxi_drbg_instantiate`, so parent
+/// and child never produce the same output. The child may construct a new handle instead.
 /// One thread of the child takes the inherited handle over; another thread calling on it
 /// meanwhile receives `Busy = 32`. If the re-instantiation fails, the handle holds no state
 /// from the parent and returns `Uninstantiated = 8` until it is instantiated. The check
@@ -178,6 +178,21 @@ drbg_kinds!(
 /// `Busy`: `oxi_drbg_instantiate` takes the handle over in every case. Calls on one handle from
 /// several threads are otherwise safe.
 ///
+/// Every `oxi_drbg_*` function that returns `int` returns the first of:
+///
+/// - `NullPointer = 10`: a NULL handle or output;
+/// - `InvalidInput = 5`: an optional input that is NULL with a non-zero length, a length above
+///   `SIZE_MAX / 2`, a range past the top of the address space, or a range that overlaps the
+///   output or the handle;
+/// - `NotOperational = 1`: the module is not operational;
+/// - `AlgorithmRestricted = 6`: the active profile does not permit the DRBG;
+/// - `InvalidInput = 5`: an inherited handle, from every function but `oxi_drbg_instantiate`,
+///   which returns it for an inherited handle only when the personalization string is too long;
+/// - `Busy = 32`: the handle is in use;
+/// - the codes the function states, and `Uninstantiated = 8`, from every function but
+///   `oxi_drbg_instantiate`, for a handle with no current instantiation;
+/// - `NotOperational = 1`: the module left the operational state during the call.
+///
 /// Calling `oxi_drbg_free` on a handle another thread is using is undefined behaviour, as for
 /// every handle.
 ///
@@ -191,9 +206,9 @@ pub struct OxiDrbg {
     /// is a thread of another process and the handle was inherited across
     /// fork.
     pub(crate) holder: AtomicU64,
-    /// The process that instantiated the handle, or 0 if it never was, or
-    /// [`RESETTING`] combined with the id of the process whose thread is
-    /// taking over a handle inherited across fork.
+    /// The process that instantiated the handle, or 0 while it has no
+    /// current instantiation, or [`RESETTING`] combined with the id of the
+    /// process whose thread is taking over a handle inherited across fork.
     pub(crate) pid: AtomicU64,
     /// The held DRBG's service, fixed at construction so the profile check
     /// runs before the handle is held.
@@ -612,6 +627,8 @@ pub unsafe extern "C" fn oxi_ctr_drbg_aes256_new_rbg(out: *mut *mut OxiDrbg) -> 
 /// state from the parent and returns `Uninstantiated = 8` until it is
 /// instantiated.
 ///
+/// The checks every function makes first are listed at [`OxiDrbg`].
+///
 /// # Safety
 ///
 /// `h` must be NULL or a live handle from a `_new_rbg` function. A non-NULL
@@ -709,7 +726,8 @@ pub unsafe extern "C" fn oxi_drbg_instantiate(
 /// `additional` may be NULL when `additional_len` is 0. Additional input
 /// longer than the DRBG accepts returns `InvalidInput = 5` before any draw.
 /// A failed draw returns `Busy = 32` (retry after a pause) or
-/// `EntropyUnavailable = 33`.
+/// `EntropyUnavailable = 33`. The checks every function makes first are
+/// listed at [`OxiDrbg`].
 ///
 /// # Safety
 ///
@@ -763,12 +781,13 @@ pub unsafe extern "C" fn oxi_drbg_reseed(
 /// interval, reseeds itself from the seed path first, and a failed draw
 /// then returns `Busy = 32` or `EntropyUnavailable = 33`.
 /// `out` is written only on success, and must not overlap `additional`.
+/// The checks every function makes first are listed at [`OxiDrbg`].
 ///
 /// # Safety
 ///
 /// `h` must be NULL or a live handle from a `_new_rbg` function. `out` must
-/// be valid for writes of `out_len` bytes. A non-NULL `additional` must be
-/// valid for reads of `additional_len` bytes.
+/// be NULL or valid for writes of `out_len` bytes. A non-NULL `additional`
+/// must be valid for reads of `additional_len` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxi_drbg_generate(
     h: *mut OxiDrbg,
@@ -829,6 +848,7 @@ pub unsafe extern "C" fn oxi_drbg_generate(
 /// Write the security strength, in bits, of the handle's DRBG to `*out`.
 ///
 /// Returns `Uninstantiated = 8` for a handle with no current instantiation.
+/// The checks every function makes first are listed at [`OxiDrbg`].
 ///
 /// # Safety
 ///
@@ -2353,8 +2373,11 @@ mod tests {
         }
     }
 
-    /// The scan behind [`no_raw_output_copies`] flags each pattern it
-    /// names, and nothing in code that copies only into its own memory.
+    /// The scan behind [`no_raw_output_copies`] flags the lines each fixture
+    /// below lists, and nothing in code that copies only into its own
+    /// memory. It does not flag a plain `.write(` to a caller's pointer, as
+    /// `plain_write` shows. That it flags `ptr::copy(` is unproven, since no
+    /// fixture has it.
     #[test]
     #[allow(
         clippy::too_many_lines,
@@ -2474,8 +2497,9 @@ fn zeroize_other(h: *mut u8, n: usize) {
         );
     }
 
-    /// The scan behind [`no_raw_output_copies`] flags each pointer write it
-    /// names, and no read, comparison or offset arithmetic.
+    /// The scan behind [`no_raw_output_copies`] flags the pointer writes in
+    /// the fixture below, and no read, comparison or offset arithmetic. That
+    /// it flags `ptr::copy(` is unproven, since no fixture has it.
     #[test]
     fn raw_output_copy_scan_flags_pointer_writes() {
         use output_copy_scan::raw_output_copies;

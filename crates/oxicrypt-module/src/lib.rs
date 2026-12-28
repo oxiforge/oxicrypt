@@ -47,7 +47,8 @@
 //! - [`enter_error_state`] — irreversible transition into the
 //!   terminal error state, called on a failed pairwise consistency
 //!   test, an entropy source failure, a failed software integrity test
-//!   or a failed on-demand self-test.
+//!   or a failed on-demand self-test, and by a hidden form of a hash or
+//!   an XOF that refuses a call and can return no error.
 //! - [`KatEntry`] and the [`SelfTest`] trait — the registry
 //!   shape that algorithm crates use to expose their power-up
 //!   KATs.
@@ -68,8 +69,9 @@
 //!   hidden `ct_eq` is the same comparison without the state checks, for
 //!   the algorithm crates.
 //! - [`Service`] — per-algorithm-and-parameter enumeration of
-//!   the module's approved services and of its AES-ECB testing
-//!   interfaces, which are not services. Used with
+//!   the module's approved services. It also names the AES-ECB testing
+//!   interfaces, and AES at each key size with no mode, which are not
+//!   services. Used with
 //!   [`require_allowed`] to enforce profile restrictions.
 //!
 //! The test registry is **not** assembled by linker-section
@@ -107,11 +109,12 @@
 //! - **CNSA 1.0** — CNSSP-15 (October 2016) Annex B: AES-256,
 //!   ECDH and ECDSA on P-384, SHA-384, and Diffie-Hellman and
 //!   RSA at a minimum 3072-bit modulus, with the supporting
-//!   services those need at matching strength. SHA-256 is
-//!   refused: the suite admits it only under a near-term
-//!   allowance scoped to UNCLASSIFIED data, a condition the
-//!   module cannot evaluate. RSA signing at 3072 and 4096 bits,
-//!   which uses SHA-256, is still admitted.
+//!   services those need at matching strength. The SHA-256 services
+//!   are refused: the suite admits SHA-256 only under a near-term
+//!   allowance, for UNCLASSIFIED data or community-of-interest
+//!   separation, a condition the module cannot evaluate. RSA
+//!   signing and RSA-OAEP at 3072 and 4096 bits, which use SHA-256,
+//!   are still admitted.
 //! - **Migration** — both suites at once, for a deployment
 //!   moving between them. It is **not** a CNSA profile and no
 //!   standard defines it; it is the union of the two above, and
@@ -133,7 +136,8 @@
 //! governs the implementations the module lists as [`Implementation`]
 //! entries: with `Off` each operation runs its portable implementation,
 //! and with `On` the first of its accelerated ones whose own self-test has
-//! passed in this process. The setting is stored and governed as the
+//! passed in this process, or the portable one when there is none. The
+//! setting is stored and governed as the
 //! profile is: once, after every self-test has passed, by the call that
 //! initializes the module. Until then it reads `Off`. The module reads no
 //! environment variable; no test checks that.
@@ -156,9 +160,9 @@
 //! | ISO/IEC 19790:2012 or IG clause | Implementation |
 //! |-------------------------|----------------|
 //! | §7.10 power-up self-tests | [`initialize_with_tests`] runs every registered [`KatEntry`] sequentially; the first failure latches [`State::Error`]. |
-//! | §7.10 conditional self-tests | Algorithm crates call [`enter_error_state`] on a pairwise-consistency or entropy source failure. |
+//! | §7.10 conditional self-tests | Algorithm crates call [`enter_error_state`] when a pairwise consistency test, the validation of a new ECDH public key or the entropy source fails. |
 //! | IG 2.4.C approved security service indicator | The module state, queryable at runtime through [`is_operational`] / [`state`], and per service the success return of a service whose bounds the module enforces. |
-//! | §7.10.2.2 software integrity | Delegated to `oxicrypt-integrity` (separate crate), whose `KATS` the top-level caller runs first: the technique's own CAST, then the integrity test. |
+//! | §7.10.2.2 software integrity | Delegated to `oxicrypt-integrity` (separate crate), whose `KATS` the top-level caller runs first: the self-tests of the two algorithms it uses, ML-DSA and SHA-256, then the integrity test. |
 //!
 //! # Thread safety
 //!
@@ -216,19 +220,12 @@ pub enum State {
     /// zeroizes nothing; every service then refuses output, and ending
     /// the containing process is the recovery.
     Error = 3,
-    /// The module reached the end of its pre-operational sequence
-    /// without the software integrity test having been performed, so it
-    /// was never verified against its integrity signature. **Terminal**, and
-    /// no services are offered.
+    /// Initialisation was given an empty `integrity` list, so no self-test
+    /// ran and the module was not checked against its integrity signature.
+    /// **Terminal**, and no services are offered.
     ///
-    /// Distinct from [`State::Error`] because the two are different
-    /// faults with different owners. `Error` means a test ran and the
-    /// module failed it: the artifact is wrong. This state means nothing
-    /// checked the artifact at all — a front end initialised the module
-    /// without the integrity test in its inventory. Nothing here says
-    /// the module is corrupt; it says the module is unverified, and an
-    /// operator told only "Error" would go looking for corruption that
-    /// may not exist.
+    /// Distinct from [`State::Error`]: this state says that the module is
+    /// unverified, not that a test found it corrupt.
     IntegrityUnverified = 4,
 }
 
@@ -592,19 +589,18 @@ pub enum Error {
         /// [`THREAD_ID_CHECK`].
         test: &'static str,
     },
-    /// A pairwise consistency test failed during operation. The module is
-    /// now in the `Error` state.
+    /// A conditional self-test failed during operation: a pairwise
+    /// consistency test, or the validation of a new ECDH public key. The
+    /// module is now in the `Error` state.
     ConditionalTestFailed {
         /// Short description of the failing check.
         reason: &'static str,
     },
-    /// The pre-operational self-test sequence completed without the
-    /// software integrity test having been performed. The module is now
-    /// in the [`State::IntegrityUnverified`] state.
+    /// Initialisation was given an empty `integrity` list, so no self-test
+    /// ran. The module is now in the [`State::IntegrityUnverified`] state.
     ///
     /// This is an integration fault rather than a finding about the
-    /// module: the test inventory handed to [`initialize_with_tests`]
-    /// did not include `oxicrypt_integrity::KATS`.
+    /// module: the caller must pass `oxicrypt_integrity::KATS`.
     IntegrityNotAttested,
     /// [`initialize_with`], [`initialize_with_tests`] or
     /// [`initialize_with_profile`] was called
@@ -968,15 +964,9 @@ fn initialize_as(
     // cannot drop it by handing over a shorter list, and an empty group
     // is refused rather than treated as "nothing to check".
     //
-    // What this does NOT establish is the group's identity. `KatEntry`
-    // is a public struct, so any non-empty slice satisfies this check —
-    // including one whose `run` returns `Ok(())` without verifying
-    // anything. Passing a counterfeit group is an integration fault
-    // that leaves the validated configuration, in the same class as
-    // calling an approved algorithm with a key the operator invented;
-    // the module cannot detect it and does not claim to. The
-    // operator's obligation is to initialise with
-    // `oxicrypt_integrity::KATS`.
+    // The check does not establish whose entries these are: `KatEntry` is
+    // a public struct, so any non-empty slice passes it. The operator must
+    // pass `oxicrypt_integrity::KATS`.
     if integrity.is_empty() {
         settle(claim, INTEGRITY_UNVERIFIED);
         return Err(Error::IntegrityNotAttested);
@@ -1077,6 +1067,7 @@ impl Drop for UnwindToError {
 /// failure, a failed software integrity test or a failed on-demand
 /// self-test. Once invoked the module will reject every subsequent
 /// [`require_operational`] call for the remainder of the process lifetime.
+/// The reason is for the reader of the call: it is not stored or reported.
 ///
 /// A hidden form of a hash or an XOF that returns no error also calls it,
 /// after filling its output with zeros:
@@ -1140,9 +1131,11 @@ pub enum AlgorithmProfile {
     /// CNSA 1.0 — CNSSP-15 (October 2016) Annex B: AES-256, ECDH and
     /// ECDSA on P-384, SHA-384, and Diffie-Hellman and RSA at a minimum
     /// 3072-bit modulus, with the supporting services those need at
-    /// matching strength. SHA-256 and its variants are refused: the suite
-    /// admits them only under a near-term condition scoped to UNCLASSIFIED
-    /// data, which a module cannot evaluate.
+    /// matching strength. The SHA-256 services, and the HMAC, DRBG and KDF
+    /// services over it, are refused: the suite admits SHA-256 only under a
+    /// near-term condition, for UNCLASSIFIED data or community-of-interest
+    /// separation, which a module cannot evaluate. RSA signing and RSA-OAEP
+    /// at 3072 and 4096 bits, which use SHA-256, are admitted.
     Cnsa1 = 2,
     /// Both suites at once — **not a CNSA profile and not defined by any
     /// standard.** This is oxicrypt's own union of CNSA 1.0 and CNSA 2.0,
@@ -1434,8 +1427,8 @@ mod proofs {
     }
 }
 
-/// Enumeration of the module's approved services and of its AES-ECB
-/// testing interfaces, at the algorithm-and-parameter level.
+/// Enumeration of the module's approved services, at the
+/// algorithm-and-parameter level, with six values that are not services.
 ///
 /// `Aes128Ecb`, `Aes192Ecb` and `Aes256Ecb` are not services. They gate
 /// the ECB functions of `oxicrypt-aes`, which compile only with that
@@ -2410,8 +2403,9 @@ const fn is_cnsa2_allowed(service: Service) -> bool {
 /// so. This gate therefore also admits the supporting services required to
 /// operate the named algorithms **at matching strength**: the DRBGs that
 /// seed their key generation, and the MACs and KDFs at the SHA-384 /
-/// AES-256 security level. Anything weaker than the suite requires is
-/// refused, SHA-256 and its HMAC, DRBG and KDF variants included.
+/// AES-256 security level. The SHA-256 services, and the HMAC, DRBG and KDF
+/// services over it, are refused. RSA signing and RSA-OAEP at 3072 and 4096
+/// bits, which use SHA-256, are admitted.
 ///
 /// Annex B's Additional Information paragraph permits RSA and Diffie-Hellman
 /// at 2048, and SHA-256, "in the near term", but only for deployments
@@ -3859,8 +3853,8 @@ mod tests {
         }
     }
 
-    /// `from_u8` inverts `as u8` for every profile, and maps no unknown
-    /// discriminant to `Unrestricted`.
+    /// `from_u8` inverts `as u8` for every profile, and maps none of four
+    /// unknown discriminants to `Unrestricted`.
     #[test]
     fn every_profile_round_trips_through_the_active_profile() {
         for profile in [
@@ -4220,9 +4214,9 @@ mod tests {
             Service::RsaOaep2048,
             // Weaker than the suite requires. Annex B names SHA-384 alone;
             // SHA-256 appears only in its Additional Information paragraph,
-            // as a near-term allowance scoped to UNCLASSIFIED data and
-            // conditioned on NSA consultation for non-P-384 curves — neither
-            // of which this module can evaluate.
+            // as a near-term allowance for UNCLASSIFIED data or
+            // community-of-interest separation, which this module cannot
+            // evaluate.
             Service::Sha256,
             Service::HmacSha256,
             Service::HashDrbgSha256,

@@ -144,7 +144,8 @@ typedef enum {
    */
   OXI_RESULT_SELF_TEST_FAILED = 2,
   /*
-   A pairwise consistency test failed during operation. The module is in its error state.
+   A conditional self-test failed during operation: a pairwise consistency test, or the
+   validation of a new ECDH public key. The module is in its error state.
    */
   OXI_RESULT_CONDITIONAL_TEST_FAILED = 3,
   /*
@@ -219,7 +220,8 @@ typedef enum {
    `out_cap` is below the wrapped length or, once the key has verified, below the unwrapped
    length. For `oxi_hash_finalize` and `oxi_hmac_finalize`, `out_cap` is below the length of
    the digest or MAC. For a TLS record seal, `record_cap` is below the length of the record,
-   and for an open, `content_cap` is below that of the decrypted body. Nothing is written.
+   and for an open, `content_cap` is below that of the decrypted body. Nothing is written to
+   that buffer; `oxi_integrity_status_detail` still writes the size it needs to `*written`.
    */
   OXI_RESULT_BUFFER_TOO_SMALL = 11,
   /*
@@ -684,8 +686,8 @@ typedef struct OxiCtrDrbgAes256 OxiCtrDrbgAes256;
  Opaque handle to one of the nine SP 800-90A DRBGs, seeded by the module.
 
  After fork, the child inherits a copy of every handle. The copy is refused in the child with
- `InvalidInput = 5` until the child either constructs a new handle or re-instantiates the
- inherited one with `oxi_drbg_instantiate`, so parent and child never produce the same output.
+ `InvalidInput = 5` until the child re-instantiates it with `oxi_drbg_instantiate`, so parent
+ and child never produce the same output. The child may construct a new handle instead.
  One thread of the child takes the inherited handle over; another thread calling on it
  meanwhile receives `Busy = 32`. If the re-instantiation fails, the handle holds no state
  from the parent and returns `Uninstantiated = 8` until it is instantiated. The check
@@ -700,6 +702,21 @@ typedef struct OxiCtrDrbgAes256 OxiCtrDrbgAes256;
  changes nothing: retry after a pause. A hold inherited from a thread of the parent is not
  `Busy`: `oxi_drbg_instantiate` takes the handle over in every case. Calls on one handle from
  several threads are otherwise safe.
+
+ Every `oxi_drbg_*` function that returns `int` returns the first of:
+
+ - `NullPointer = 10`: a NULL handle or output;
+ - `InvalidInput = 5`: an optional input that is NULL with a non-zero length, a length above
+   `SIZE_MAX / 2`, a range past the top of the address space, or a range that overlaps the
+   output or the handle;
+ - `NotOperational = 1`: the module is not operational;
+ - `AlgorithmRestricted = 6`: the active profile does not permit the DRBG;
+ - `InvalidInput = 5`: an inherited handle, from every function but `oxi_drbg_instantiate`,
+   which returns it for an inherited handle only when the personalization string is too long;
+ - `Busy = 32`: the handle is in use;
+ - the codes the function states, and `Uninstantiated = 8`, from every function but
+   `oxi_drbg_instantiate`, for a handle with no current instantiation;
+ - `NotOperational = 1`: the module left the operational state during the call.
 
  Calling `oxi_drbg_free` on a handle another thread is using is undefined behaviour, as for
  every handle.
@@ -753,8 +770,8 @@ typedef struct OxiEcdsaP384PrivateKey OxiEcdsaP384PrivateKey;
  Opaque hash handle: one of the ten SHA-2 and SHA-3 digests, fixed by the
  constructor, over a message taken in parts. Built by an `oxi_sha*_new`
  function, released by [`oxi_hash_free`], and refused with
- `InvalidInput = 5` by the functions of the HMAC, SHAKE and AES key
- handles. No other function checks for it.
+ `InvalidInput = 5` by the functions of the HMAC, SHAKE, AES key and ECDH
+ key handles. No other function checks for it.
 
  Several threads may call [`oxi_hash_update`] and [`oxi_hash_finalize`]
  with the same handle: one call at a time holds it, and a call that finds
@@ -813,8 +830,8 @@ typedef struct OxiHashDrbgSha512 OxiHashDrbgSha512;
  Opaque HMAC handle: one of seven HMAC functions, fixed by the constructor,
  keyed, over a message taken in parts. Built by an `oxi_hmac_sha*_new`
  function, released by [`oxi_hmac_free`], and refused with
- `InvalidInput = 5` by the functions of the hash, SHAKE and AES key
- handles. No other function checks for it.
+ `InvalidInput = 5` by the functions of the hash, SHAKE, AES key and ECDH
+ key handles. No other function checks for it.
 
  Threads and `fork` are as for [`OxiHash`].
  */
@@ -891,7 +908,8 @@ typedef struct OxiRsaPrivateKey4096 OxiRsaPrivateKey4096;
  a message taken in parts, whose output is read in parts. Built by
  [`oxi_shake128_new`] or [`oxi_shake256_new`], released by
  [`oxi_shake_free`], and refused with `InvalidInput = 5` by the functions
- of the hash, HMAC and AES key handles. No other function checks for it.
+ of the hash, HMAC, AES key and ECDH key handles. No other function checks
+ for it.
 
  Threads and `fork` are as for [`OxiHash`].
  */
@@ -1043,7 +1061,8 @@ int oxi_init_accel(int profile, int acceleration);
  Query the active algorithm profile.
 
  Returns:
- - `0` — Unrestricted
+ - `0` — Unrestricted, which is also the value before initialisation and
+   once a failed one has returned
  - `1` — CNSA 2.0
  - `2` — CNSA 1.0
  - `3` — Migration (CNSA 1.0 + CNSA 2.0)
@@ -1198,15 +1217,16 @@ int oxi_integrity_status(void);
  - [`OxiResult::BufferTooSmall`] — `out_len` is less than 32. Nothing is
    written.
  - [`OxiResult::NotOperational`] — no fingerprint is known, and nothing
-   is written. The integrity test has not read a key: `oxi_init` has not
-   run it, its CAST failed first, the key record could not be read or
-   is malformed, or the library embeds no key. `oxi_integrity_status`
-   tells these apart (`NotRun`, `CastNotRun`, `Unreadable`,
-   `SlotDamaged`, `NoVerifyKey`).
+   is written. The integrity test has not read a key. `oxi_integrity_status`
+   gives the reason: `NotRun` when no initialiser has reached the
+   integrity test, for example because none has been called or an earlier
+   self-test failed, `Unreadable` or `SlotDamaged` when the key record could not be
+   read or is malformed, `NoVerifyKey` when the library embeds no key, and
+   `Refused` when the module refused to hash the key.
 
  # Safety
 
- `out` must be valid for writes of `out_len` bytes.
+ A non-NULL `out` must be valid for writes of `out_len` bytes.
  */
 int oxi_integrity_key_fingerprint(uint8_t *out, uintptr_t out_len);
 
@@ -1231,8 +1251,8 @@ int oxi_integrity_key_fingerprint(uint8_t *out, uintptr_t out_len);
 
  # Safety
 
- `out` must be valid for writes of `out_len` bytes and `written` for one
- `usize`.
+ Each non-NULL pointer must be valid: `out` for writes of `out_len` bytes
+ and `written` for the write of one `usize`.
  */
 int oxi_integrity_status_detail(uint8_t *out, uintptr_t out_len, uintptr_t *written);
 
@@ -1256,13 +1276,13 @@ int oxi_integrity_status_detail(uint8_t *out, uintptr_t out_len, uintptr_t *writ
 
  # Safety
 
- All pointer/length pairs must be valid. `public_key_out` must be a
- non-NULL writable pointer to ≥65 bytes.
+ Each non-NULL pointer must be valid: `d_ptr` for reads of 32 bytes and
+ `public_key_out` for writes of 65 bytes.
  */
 int oxi_ecdsa_p256_derive_public_key(const uint8_t *d_ptr, uint8_t *public_key_out);
 
 /*
- Retired: signs nothing. It took the private key and the per-message
+ Retired: signs nothing. It takes the private key and the per-message
  secret `k` of an ECDSA P-256 signature from the caller.
 
  Returns the first of, in this order:
@@ -1346,13 +1366,13 @@ int oxi_ecdsa_p256_verify(const uint8_t *public_key_ptr,
 
  # Safety
 
- All pointer/length pairs must be valid. `public_key_out` must be a
- non-NULL writable pointer to ≥97 bytes.
+ Each non-NULL pointer must be valid: `d_ptr` for reads of 48 bytes and
+ `public_key_out` for writes of 97 bytes.
  */
 int oxi_ecdsa_p384_derive_public_key(const uint8_t *d_ptr, uint8_t *public_key_out);
 
 /*
- Retired: signs nothing. It took the private key and the per-message
+ Retired: signs nothing. It takes the private key and the per-message
  secret `k` of an ECDSA P-384 signature from the caller.
 
  Returns the first of, in this order:
@@ -1427,8 +1447,9 @@ int oxi_ecdsa_p384_verify(const uint8_t *public_key_ptr,
 
  Gated on the service `TLS 1.3 KDF (HMAC-SHA-256)`, which every CNSA
  profile refuses, and `Migration` with them: HKDF over SHA-256 is refused
- under `Cnsa1`, `Cnsa2` and `Migration` in every form. Under those profiles
- the one-call HKDF they admit is [`oxi_hkdf_sha384`].
+ under `Cnsa1`, `Cnsa2` and `Migration` in every form. All three admit the
+ one-call [`oxi_hkdf_sha384`]; `Cnsa2` and `Migration` also admit
+ [`oxi_hkdf_sha512`].
 
  Returns `Ok = 0` on success, otherwise the first of, in this order:
  - Each pointer, in parameter order: `NullPointer = 10` when `salt_ptr` or
@@ -1468,14 +1489,15 @@ int oxi_hkdf_sha256_extract(const uint8_t *salt_ptr,
 
  Gated on the service `TLS 1.3 KDF (HMAC-SHA-256)`, which every CNSA
  profile refuses, and `Migration` with them: HKDF over SHA-256 is refused
- under `Cnsa1`, `Cnsa2` and `Migration` in every form. Under those profiles
- the one-call HKDF they admit is [`oxi_hkdf_sha384`].
+ under `Cnsa1`, `Cnsa2` and `Migration` in every form. All three admit the
+ one-call [`oxi_hkdf_sha384`]; `Cnsa2` and `Migration` also admit
+ [`oxi_hkdf_sha512`].
 
  Returns `Ok = 0` on success, otherwise the first of, in this order:
  - Each pointer, in parameter order: `NullPointer = 10` when `prk_ptr` is
    NULL, or `info_ptr` or `okm_out` is NULL with a non-zero length;
    `InvalidInput = 5` when its range runs past the top of the address
-   space or `info_len` exceeds `SIZE_MAX / 2`.
+   space or `info_len` or `okm_len` exceeds `SIZE_MAX / 2`.
  - `InvalidInput = 5`: `okm_out` shares a byte with `prk_ptr` or `info_ptr`.
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit
@@ -1558,7 +1580,7 @@ int oxi_hkdf_sha384_extract(const uint8_t *salt_ptr,
  - Each pointer, in parameter order: `NullPointer = 10` when `prk_ptr` is
    NULL, or `info_ptr` or `okm_out` is NULL with a non-zero length;
    `InvalidInput = 5` when its range runs past the top of the address
-   space or `info_len` exceeds `SIZE_MAX / 2`.
+   space or `info_len` or `okm_len` exceeds `SIZE_MAX / 2`.
  - `InvalidInput = 5`: `okm_out` shares a byte with `prk_ptr` or `info_ptr`.
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit
@@ -1647,10 +1669,11 @@ int oxi_hkdf_sha512_extract(const uint8_t *salt_ptr,
  - Each pointer, in parameter order: `NullPointer = 10` when `prk_ptr` is
    NULL, or `info_ptr` or `okm_out` is NULL with a non-zero length;
    `InvalidInput = 5` when its range runs past the top of the address
-   space or `info_len` exceeds `SIZE_MAX / 2`.
+   space or `info_len` or `okm_len` exceeds `SIZE_MAX / 2`.
  - `InvalidInput = 5`: `okm_out` shares a byte with `prk_ptr` or `info_ptr`.
  - `NotOperational = 1`: the module is not operational.
- - `AlgorithmRestricted = 6`, under every profile, whatever `okm_len`.
+ - `AlgorithmRestricted = 6`, under every profile, for every other
+   `okm_len`.
 
  Every result leaves `okm_out` untouched and allocates nothing.
  That nothing is allocated is unproven: no test counts allocations in
@@ -2364,6 +2387,11 @@ int oxi_kbkdf_double_pipeline_hmac_sha512(const uint8_t *key,
  least 14; `session_hash`, 32 readable bytes, the SHA-256 hash of the
  handshake messages (RFC 7627 §3); `master_secret_out`, 48 writable bytes.
 
+ After a finite-field Diffie-Hellman agreement, `pre_master_secret` is the
+ shared secret without its leading zero bytes, which the caller strips
+ (RFC 5246 §8.1.2). After ECDH it is the whole shared secret (RFC 8422
+ §5.10).
+
  Gated on the service `TLS 1.2 KDF (HMAC-SHA-256)`.
 
  Returns `Ok = 0` on success, otherwise the first of, in this order:
@@ -2389,9 +2417,10 @@ int oxi_kbkdf_double_pipeline_hmac_sha512(const uint8_t *key,
 
  # Safety
 
- `session_hash` must point to exactly 32 readable bytes and
- `master_secret_out` to exactly 48 writable bytes: the function has no
- length to check them against, so this is the caller's obligation.
+ `session_hash` must be NULL or point to exactly 32 readable bytes, and
+ `master_secret_out` NULL or point to exactly 48 writable bytes: the
+ function has no length to check them against, so this is the caller's
+ obligation.
  `pre_master_secret` must be NULL or valid for reads of
  `pre_master_secret_len` bytes.
  */
@@ -2408,6 +2437,11 @@ int oxi_tls12_extended_master_secret_sha256(const uint8_t *pre_master_secret,
  Buffers: `pre_master_secret`, `pre_master_secret_len` readable bytes, at
  least 14; `session_hash`, 48 readable bytes, the SHA-384 hash of the
  handshake messages (RFC 7627 §3); `master_secret_out`, 48 writable bytes.
+
+ After a finite-field Diffie-Hellman agreement, `pre_master_secret` is the
+ shared secret without its leading zero bytes, which the caller strips
+ (RFC 5246 §8.1.2). After ECDH it is the whole shared secret (RFC 8422
+ §5.10).
 
  Gated on the service `TLS 1.2 KDF (HMAC-SHA-384)`.
 
@@ -2434,9 +2468,10 @@ int oxi_tls12_extended_master_secret_sha256(const uint8_t *pre_master_secret,
 
  # Safety
 
- `session_hash` must point to exactly 48 readable bytes and
- `master_secret_out` to exactly 48 writable bytes: the function has no
- length to check them against, so this is the caller's obligation.
+ `session_hash` must be NULL or point to exactly 48 readable bytes, and
+ `master_secret_out` NULL or point to exactly 48 writable bytes: the
+ function has no length to check them against, so this is the caller's
+ obligation.
  `pre_master_secret` must be NULL or valid for reads of
  `pre_master_secret_len` bytes.
  */
@@ -2453,6 +2488,11 @@ int oxi_tls12_extended_master_secret_sha384(const uint8_t *pre_master_secret,
  Buffers: `pre_master_secret`, `pre_master_secret_len` readable bytes, at
  least 14; `session_hash`, 64 readable bytes, the SHA-512 hash of the
  handshake messages (RFC 7627 §3); `master_secret_out`, 48 writable bytes.
+
+ After a finite-field Diffie-Hellman agreement, `pre_master_secret` is the
+ shared secret without its leading zero bytes, which the caller strips
+ (RFC 5246 §8.1.2). After ECDH it is the whole shared secret (RFC 8422
+ §5.10).
 
  Gated on the service `TLS 1.2 KDF (HMAC-SHA-512)`.
 
@@ -2479,9 +2519,10 @@ int oxi_tls12_extended_master_secret_sha384(const uint8_t *pre_master_secret,
 
  # Safety
 
- `session_hash` must point to exactly 64 readable bytes and
- `master_secret_out` to exactly 48 writable bytes: the function has no
- length to check them against, so this is the caller's obligation.
+ `session_hash` must be NULL or point to exactly 64 readable bytes, and
+ `master_secret_out` NULL or point to exactly 48 writable bytes: the
+ function has no length to check them against, so this is the caller's
+ obligation.
  `pre_master_secret` must be NULL or valid for reads of
  `pre_master_secret_len` bytes.
  */
@@ -2527,11 +2568,11 @@ int oxi_tls12_extended_master_secret_sha512(const uint8_t *pre_master_secret,
 
  # Safety
 
- `master_secret` must point to exactly 48 readable bytes, and
- `server_random` and `client_random` to exactly 32 readable bytes each:
- the function has no length to check them against, so this is the
- caller's obligation. `key_block_out` must be NULL or valid for writes of
- `key_block_len` bytes.
+ `master_secret` must be NULL or point to exactly 48 readable bytes, and
+ each of `server_random` and `client_random` be NULL or point to exactly
+ 32 readable bytes: the function has no length to check them against, so
+ this is the caller's obligation. `key_block_out` must be NULL or valid for
+ writes of `key_block_len` bytes.
  */
 int oxi_tls12_key_expansion_sha256(const uint8_t *master_secret,
                                    const uint8_t *server_random,
@@ -2576,11 +2617,11 @@ int oxi_tls12_key_expansion_sha256(const uint8_t *master_secret,
 
  # Safety
 
- `master_secret` must point to exactly 48 readable bytes, and
- `server_random` and `client_random` to exactly 32 readable bytes each:
- the function has no length to check them against, so this is the
- caller's obligation. `key_block_out` must be NULL or valid for writes of
- `key_block_len` bytes.
+ `master_secret` must be NULL or point to exactly 48 readable bytes, and
+ each of `server_random` and `client_random` be NULL or point to exactly
+ 32 readable bytes: the function has no length to check them against, so
+ this is the caller's obligation. `key_block_out` must be NULL or valid for
+ writes of `key_block_len` bytes.
  */
 int oxi_tls12_key_expansion_sha384(const uint8_t *master_secret,
                                    const uint8_t *server_random,
@@ -2625,11 +2666,11 @@ int oxi_tls12_key_expansion_sha384(const uint8_t *master_secret,
 
  # Safety
 
- `master_secret` must point to exactly 48 readable bytes, and
- `server_random` and `client_random` to exactly 32 readable bytes each:
- the function has no length to check them against, so this is the
- caller's obligation. `key_block_out` must be NULL or valid for writes of
- `key_block_len` bytes.
+ `master_secret` must be NULL or point to exactly 48 readable bytes, and
+ each of `server_random` and `client_random` be NULL or point to exactly
+ 32 readable bytes: the function has no length to check them against, so
+ this is the caller's obligation. `key_block_out` must be NULL or valid for
+ writes of `key_block_len` bytes.
  */
 int oxi_tls12_key_expansion_sha512(const uint8_t *master_secret,
                                    const uint8_t *server_random,
@@ -2851,8 +2892,8 @@ int oxi_tls13_derive_secret_sha384(const uint8_t *secret_ptr,
 
  # Safety
 
- All pointer/length pairs must be valid. `public_key_out` must be a
- non-NULL writable pointer to ≥32 bytes.
+ Each non-NULL pointer must be valid: `seed_ptr` for reads of 32 bytes and
+ `public_key_out` for writes of 32 bytes.
  */
 int oxi_ed25519_keygen(const uint8_t *seed_ptr, uint8_t *public_key_out);
 
@@ -2873,8 +2914,8 @@ int oxi_ed25519_keygen(const uint8_t *seed_ptr, uint8_t *public_key_out);
 
  # Safety
 
- All pointer/length pairs must be valid. `sig_out` must be a
- non-NULL writable pointer to ≥64 bytes.
+ Each non-NULL pointer must be valid: `seed_ptr` for reads of 32 bytes,
+ `msg_ptr` of `msg_len` bytes, and `sig_out` for writes of 64 bytes.
  */
 int oxi_ed25519_sign(const uint8_t *seed_ptr,
                      const uint8_t *msg_ptr,
@@ -2897,7 +2938,8 @@ int oxi_ed25519_sign(const uint8_t *seed_ptr,
 
  # Safety
 
- All pointer/length pairs must be valid.
+ Each non-NULL pointer must be valid for reads: `public_key_ptr` of 32
+ bytes, `msg_ptr` of `msg_len` bytes and `sig_ptr` of 64 bytes.
  */
 int oxi_ed25519_verify(const uint8_t *public_key_ptr,
                        const uint8_t *msg_ptr,
@@ -2905,8 +2947,8 @@ int oxi_ed25519_verify(const uint8_t *public_key_ptr,
                        const uint8_t *sig_ptr);
 
 /*
- Retired: computes nothing. It took a P-256 private key as bytes and wrote
- its shared secret with a peer.
+ Retired: computes nothing. Its signature takes a P-256 private key as
+ bytes.
 
  Returns the first of, in this order:
  - `NullPointer = 10`: a pointer is NULL.
@@ -2932,8 +2974,8 @@ int oxi_ecdh_p256_compute_shared_secret(const uint8_t *d_ptr,
                                         uint8_t *shared_secret_out);
 
 /*
- Retired: computes nothing. It took a P-384 private key as bytes and wrote
- its shared secret with a peer.
+ Retired: computes nothing. Its signature takes a P-384 private key as
+ bytes.
 
  Returns the first of, in this order:
  - `NullPointer = 10`: a pointer is NULL.
@@ -2959,8 +3001,8 @@ int oxi_ecdh_p384_compute_shared_secret(const uint8_t *d_ptr,
                                         uint8_t *shared_secret_out);
 
 /*
- Retired: generates nothing. It wrote a P-256 private key to the caller as
- bytes.
+ Retired: generates nothing. Its signature returns a P-256 private key to
+ the caller as bytes.
 
  Returns the first of, in this order:
  - `NullPointer = 10`: a pointer is NULL.
@@ -2987,8 +3029,8 @@ int oxi_ecdh_p256_generate_keypair(OxiHmacDrbgSha256 *drbg,
                                    uint8_t *public_out);
 
 /*
- Retired: generates nothing. It wrote a P-384 private key to the caller as
- bytes.
+ Retired: generates nothing. Its signature returns a P-384 private key to
+ the caller as bytes.
 
  Returns the first of, in this order:
  - `NullPointer = 10`: a pointer is NULL.
@@ -3026,27 +3068,29 @@ int oxi_ecdh_p384_generate_keypair(OxiHmacDrbgSha256 *drbg,
 
  The shared secret is the **raw** FFC-DH output.
 
- `Z` is not a key: before using it as keying material, the caller MUST
- derive keys from it with a key-derivation method SP 800-56C Rev. 2
- approves. The module offers two. Its one-call HKDF is the §5 two-step
- KDF, with HMAC as the extraction MAC. Its TLS 1.2 KDF, an SP 800-135
- Rev. 1 method that SP 800-56C Rev. 2 §6 approves, takes `Z` as the
- pre-master secret. The SP 800-108 KBKDF does not extract from `Z`: it
- expands from a key-derivation key, which SP 800-108 Rev. 1 §4 requires
- to be a cryptographic key.
+ The caller MUST protect `Z` as a secret key, but MUST NOT use it directly
+ as one: it MUST derive keys from `Z` with a key-derivation method that
+ SP 800-56C Rev. 2 approves. The module offers two. Its one-call HKDF is
+ the §5 two-step KDF, with HMAC as the extraction MAC. Its TLS 1.2 KDF, an
+ SP 800-135 Rev. 1 method that SP 800-56C Rev. 2 §6 approves, takes as the
+ pre-master secret `Z` without its leading zero bytes, which the caller
+ strips (RFC 5246 §8.1.2). The SP 800-108 KBKDF does not extract from
+ `Z`: it expands from a key-derivation key, which SP 800-108 Rev. 1 §4
+ requires to be a cryptographic key.
 
  The peer public key undergoes SP 800-56Ar3 §5.6.2.3.2 partial
  validation (`2 ≤ y ≤ p − 2`). Returns `Ok = 0` on success,
  `NullPointer = 10` if a pointer is NULL, `InvalidInput = 5` if the peer
  key fails that validation, `x` is outside `[1, q − 1]` or the shared
- secret is 0 or 1 (SP 800-56Ar3 §5.7.1.1 step 2), `NotOperational = 1`
+ secret is 0 or 1 (SP 800-56Ar3 §5.7.1.1 step 2, whose third value,
+ `p − 1`, no accepted `x` and `y` give), `NotOperational = 1`
  when the module is not operational, or `AlgorithmRestricted = 6` when
  the active profile does not admit the service.
 
  # Safety
 
- All pointer/length pairs must be valid. `shared_secret_out` must
- be a non-NULL writable pointer to ≥384 bytes.
+ Each non-NULL pointer must be valid: `x_ptr` and `peer_public_key_ptr`
+ for reads of 384 bytes and `shared_secret_out` for writes of 384 bytes.
  */
 int oxi_dh3072_compute_shared_secret(const uint8_t *x_ptr,
                                      const uint8_t *peer_public_key_ptr,
@@ -3068,9 +3112,9 @@ int oxi_dh3072_compute_shared_secret(const uint8_t *x_ptr,
  [`oxi_hmac_drbg_sha256_new`]; (b) having the handle instantiated
  with [`oxi_hmac_drbg_sha256_instantiate_from_module`], which seeds
  it from the module's seed path, before this call; (c) freeing it via
- [`oxi_hmac_drbg_sha256_free`] after use; and (d) serializing all
- calls on the same handle pointer per the per-call-mutating-handle
- thread-safety contract.
+ [`oxi_hmac_drbg_sha256_free`] after use; and (d) making no two calls
+ on the same handle at the same time, because every call changes the
+ DRBG's state.
 
  Returns `Ok = 0` on success, otherwise, in this order:
  `NullPointer = 10` if a pointer is NULL; `InvalidInput = 5` for a DRBG
@@ -3078,17 +3122,17 @@ int oxi_dh3072_compute_shared_secret(const uint8_t *x_ptr,
  with no current instantiation, both checked before the module state;
  `NotOperational = 1` if the module is not operational;
  `AlgorithmRestricted = 6` if the active profile blocks DH-3072; the
- DRBG's codes when it produces no output; and `InvalidInput = 5` when
- rejection sampling exhausts its attempts. On a failure nothing is
+ DRBG's codes when it produces no output (`Busy = 32`,
+ `EntropyUnavailable = 33`, `NotOperational = 1`); and `InvalidInput = 5`
+ when rejection sampling exhausts its attempts. On a failure nothing is
  written, except that a refused second copy zeroes the private key
  already copied.
 
  # Safety
 
- `drbg` must be a live handle from [`oxi_hmac_drbg_sha256_new`]
- that has been instantiated. `private_out` must be a non-NULL
- writable pointer to ≥384 bytes. `public_out` must be a non-NULL
- writable pointer to ≥384 bytes.
+ `drbg` must be NULL or a live handle from [`oxi_hmac_drbg_sha256_new`],
+ not in use by another call. Each of `private_out` and `public_out` must
+ be NULL or valid for writes of 384 bytes.
  */
 int oxi_dh3072_generate_keypair(OxiHmacDrbgSha256 *drbg, uint8_t *private_out, uint8_t *public_out);
 
@@ -3335,7 +3379,8 @@ int oxi_rsa_pss_verify_4096_sha256(const uint8_t *n_ptr,
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit ML-DSA-87
    key generation, or the handle's DRBG.
- - `InvalidInput = 5`: the handle was instantiated by another process.
+ - `InvalidInput = 5`: the handle was instantiated by another process, or
+   was in use by a thread of another process at a `fork`.
  - `Busy = 32`: the handle is in use by another call.
  - `RbgTooWeak = 31`: the DRBG's security strength is below 256 bits;
    nothing is drawn.
@@ -3411,8 +3456,9 @@ int oxi_ml_dsa_87_expand_key(const uint8_t *seed_ptr, uint8_t *pk_out, uint8_t *
 
  # Safety
 
- All pointer/length pairs must be valid. `sig_out` must be a
- non-NULL writable pointer to ≥4627 bytes.
+ Each non-NULL pointer must be valid: `sk_ptr` for reads of 4896 bytes,
+ `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes, and `sig_out`
+ for writes of 4627 bytes.
  */
 int oxi_ml_dsa_87_sign(const uint8_t *sk_ptr,
                        const uint8_t *msg_ptr,
@@ -3440,7 +3486,9 @@ int oxi_ml_dsa_87_sign(const uint8_t *sk_ptr,
 
  # Safety
 
- All pointer/length pairs must be valid.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 2592 bytes,
+ `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes and `sig_ptr`
+ of 4627 bytes.
  */
 int oxi_ml_dsa_87_verify(const uint8_t *pk_ptr,
                          const uint8_t *msg_ptr,
@@ -3471,7 +3519,8 @@ int oxi_ml_dsa_87_verify(const uint8_t *pk_ptr,
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit ML-DSA-44
    key generation, or the handle's DRBG.
- - `InvalidInput = 5`: the handle was instantiated by another process.
+ - `InvalidInput = 5`: the handle was instantiated by another process, or
+   was in use by a thread of another process at a `fork`.
  - `Busy = 32`: the handle is in use by another call.
  - `RbgTooWeak = 31`: the DRBG's security strength is below 192 bits;
    nothing is drawn.
@@ -3547,8 +3596,9 @@ int oxi_ml_dsa_44_expand_key(const uint8_t *seed_ptr, uint8_t *pk_out, uint8_t *
 
  # Safety
 
- All pointer/length pairs must be valid. `sig_out` must be a
- non-NULL writable pointer to ≥2420 bytes.
+ Each non-NULL pointer must be valid: `sk_ptr` for reads of 2560 bytes,
+ `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes, and `sig_out`
+ for writes of 2420 bytes.
  */
 int oxi_ml_dsa_44_sign(const uint8_t *sk_ptr,
                        const uint8_t *msg_ptr,
@@ -3576,7 +3626,9 @@ int oxi_ml_dsa_44_sign(const uint8_t *sk_ptr,
 
  # Safety
 
- All pointer/length pairs must be valid.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 1312 bytes,
+ `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes and `sig_ptr`
+ of 2420 bytes.
  */
 int oxi_ml_dsa_44_verify(const uint8_t *pk_ptr,
                          const uint8_t *msg_ptr,
@@ -3607,7 +3659,8 @@ int oxi_ml_dsa_44_verify(const uint8_t *pk_ptr,
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit ML-DSA-65
    key generation, or the handle's DRBG.
- - `InvalidInput = 5`: the handle was instantiated by another process.
+ - `InvalidInput = 5`: the handle was instantiated by another process, or
+   was in use by a thread of another process at a `fork`.
  - `Busy = 32`: the handle is in use by another call.
  - `RbgTooWeak = 31`: the DRBG's security strength is below 192 bits;
    nothing is drawn.
@@ -3683,8 +3736,9 @@ int oxi_ml_dsa_65_expand_key(const uint8_t *seed_ptr, uint8_t *pk_out, uint8_t *
 
  # Safety
 
- All pointer/length pairs must be valid. `sig_out` must be a
- non-NULL writable pointer to ≥3309 bytes.
+ Each non-NULL pointer must be valid: `sk_ptr` for reads of 4032 bytes,
+ `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes, and `sig_out`
+ for writes of 3309 bytes.
  */
 int oxi_ml_dsa_65_sign(const uint8_t *sk_ptr,
                        const uint8_t *msg_ptr,
@@ -3712,7 +3766,9 @@ int oxi_ml_dsa_65_sign(const uint8_t *sk_ptr,
 
  # Safety
 
- All pointer/length pairs must be valid.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 1952 bytes,
+ `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes and `sig_ptr`
+ of 3309 bytes.
  */
 int oxi_ml_dsa_65_verify(const uint8_t *pk_ptr,
                          const uint8_t *msg_ptr,
@@ -3743,7 +3799,8 @@ int oxi_ml_dsa_65_verify(const uint8_t *pk_ptr,
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit
    ML-KEM-1024 key generation, or the handle's DRBG.
- - `InvalidInput = 5`: the handle was instantiated by another process.
+ - `InvalidInput = 5`: the handle was instantiated by another process, or
+   was in use by a thread of another process at a `fork`.
  - `Busy = 32`: the handle is in use by another call.
  - `RbgTooWeak = 31`: the DRBG's security strength is below 256 bits;
    nothing is drawn.
@@ -3820,7 +3877,8 @@ int oxi_ml_kem_1024_expand_key(const uint8_t *d_ptr,
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit
    ML-KEM-1024 encapsulation, or the handle's DRBG.
- - `InvalidInput = 5`: the handle was instantiated by another process.
+ - `InvalidInput = 5`: the handle was instantiated by another process, or
+   was in use by a thread of another process at a `fork`.
  - `Busy = 32`: the handle is in use by another call.
  - `InvalidInput = 5`: `ek` fails the §7.2 modulus check; nothing is
    drawn.
@@ -3891,7 +3949,8 @@ int oxi_ml_kem_1024_decapsulate(const uint8_t *dk_ptr, const uint8_t *ct_ptr, ui
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit
    ML-KEM-512 key generation, or the handle's DRBG.
- - `InvalidInput = 5`: the handle was instantiated by another process.
+ - `InvalidInput = 5`: the handle was instantiated by another process, or
+   was in use by a thread of another process at a `fork`.
  - `Busy = 32`: the handle is in use by another call.
  - `RbgTooWeak = 31` is not returned: it would need a DRBG below 128
    bits of security strength, and no `OxiDrbg` is.
@@ -3968,7 +4027,8 @@ int oxi_ml_kem_512_expand_key(const uint8_t *d_ptr,
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit
    ML-KEM-512 encapsulation, or the handle's DRBG.
- - `InvalidInput = 5`: the handle was instantiated by another process.
+ - `InvalidInput = 5`: the handle was instantiated by another process, or
+   was in use by a thread of another process at a `fork`.
  - `Busy = 32`: the handle is in use by another call.
  - `InvalidInput = 5`: `ek` fails the §7.2 modulus check; nothing is
    drawn.
@@ -4039,7 +4099,8 @@ int oxi_ml_kem_512_decapsulate(const uint8_t *dk_ptr, const uint8_t *ct_ptr, uin
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit
    ML-KEM-768 key generation, or the handle's DRBG.
- - `InvalidInput = 5`: the handle was instantiated by another process.
+ - `InvalidInput = 5`: the handle was instantiated by another process, or
+   was in use by a thread of another process at a `fork`.
  - `Busy = 32`: the handle is in use by another call.
  - `RbgTooWeak = 31`: the DRBG's security strength is below 192 bits;
    nothing is drawn.
@@ -4116,7 +4177,8 @@ int oxi_ml_kem_768_expand_key(const uint8_t *d_ptr,
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit
    ML-KEM-768 encapsulation, or the handle's DRBG.
- - `InvalidInput = 5`: the handle was instantiated by another process.
+ - `InvalidInput = 5`: the handle was instantiated by another process, or
+   was in use by a thread of another process at a `fork`.
  - `Busy = 32`: the handle is in use by another call.
  - `InvalidInput = 5`: `ek` fails the §7.2 modulus check; nothing is
    drawn.
@@ -4183,7 +4245,8 @@ int oxi_ml_kem_768_decapsulate(const uint8_t *dk_ptr, const uint8_t *ct_ptr, uin
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit
    SLH-DSA-SHA2-128s key generation, or the handle's DRBG.
- - `InvalidInput = 5`: the handle was instantiated by another process.
+ - `InvalidInput = 5`: the handle was instantiated by another process, or
+   was in use by a thread of another process at a `fork`.
  - `Busy = 32`: the handle is in use by another call.
  - `RbgTooWeak = 31` is not returned: it would need a DRBG below 128
    bits of security strength, and no `OxiDrbg` is.
@@ -4225,7 +4288,8 @@ int oxi_slh_dsa_sha2_128s_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk_
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit
    SLH-DSA-SHA2-128f key generation, or the handle's DRBG.
- - `InvalidInput = 5`: the handle was instantiated by another process.
+ - `InvalidInput = 5`: the handle was instantiated by another process, or
+   was in use by a thread of another process at a `fork`.
  - `Busy = 32`: the handle is in use by another call.
  - `RbgTooWeak = 31` is not returned: it would need a DRBG below 128
    bits of security strength, and no `OxiDrbg` is.
@@ -4267,7 +4331,8 @@ int oxi_slh_dsa_sha2_128f_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk_
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit
    SLH-DSA-SHA2-192s key generation, or the handle's DRBG.
- - `InvalidInput = 5`: the handle was instantiated by another process.
+ - `InvalidInput = 5`: the handle was instantiated by another process, or
+   was in use by a thread of another process at a `fork`.
  - `Busy = 32`: the handle is in use by another call.
  - `RbgTooWeak = 31`: the DRBG's security strength is below 192 bits;
    nothing is drawn.
@@ -4309,7 +4374,8 @@ int oxi_slh_dsa_sha2_192s_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk_
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit
    SLH-DSA-SHA2-192f key generation, or the handle's DRBG.
- - `InvalidInput = 5`: the handle was instantiated by another process.
+ - `InvalidInput = 5`: the handle was instantiated by another process, or
+   was in use by a thread of another process at a `fork`.
  - `Busy = 32`: the handle is in use by another call.
  - `RbgTooWeak = 31`: the DRBG's security strength is below 192 bits;
    nothing is drawn.
@@ -4351,7 +4417,8 @@ int oxi_slh_dsa_sha2_192f_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk_
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit
    SLH-DSA-SHA2-256s key generation, or the handle's DRBG.
- - `InvalidInput = 5`: the handle was instantiated by another process.
+ - `InvalidInput = 5`: the handle was instantiated by another process, or
+   was in use by a thread of another process at a `fork`.
  - `Busy = 32`: the handle is in use by another call.
  - `RbgTooWeak = 31`: the DRBG's security strength is below 256 bits;
    nothing is drawn.
@@ -4393,7 +4460,8 @@ int oxi_slh_dsa_sha2_256s_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk_
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit
    SLH-DSA-SHA2-256f key generation, or the handle's DRBG.
- - `InvalidInput = 5`: the handle was instantiated by another process.
+ - `InvalidInput = 5`: the handle was instantiated by another process, or
+   was in use by a thread of another process at a `fork`.
  - `Busy = 32`: the handle is in use by another call.
  - `RbgTooWeak = 31`: the DRBG's security strength is below 256 bits;
    nothing is drawn.
@@ -4435,7 +4503,8 @@ int oxi_slh_dsa_sha2_256f_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk_
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit
    SLH-DSA-SHAKE-128s key generation, or the handle's DRBG.
- - `InvalidInput = 5`: the handle was instantiated by another process.
+ - `InvalidInput = 5`: the handle was instantiated by another process, or
+   was in use by a thread of another process at a `fork`.
  - `Busy = 32`: the handle is in use by another call.
  - `RbgTooWeak = 31` is not returned: it would need a DRBG below 128
    bits of security strength, and no `OxiDrbg` is.
@@ -4477,7 +4546,8 @@ int oxi_slh_dsa_shake_128s_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit
    SLH-DSA-SHAKE-128f key generation, or the handle's DRBG.
- - `InvalidInput = 5`: the handle was instantiated by another process.
+ - `InvalidInput = 5`: the handle was instantiated by another process, or
+   was in use by a thread of another process at a `fork`.
  - `Busy = 32`: the handle is in use by another call.
  - `RbgTooWeak = 31` is not returned: it would need a DRBG below 128
    bits of security strength, and no `OxiDrbg` is.
@@ -4519,7 +4589,8 @@ int oxi_slh_dsa_shake_128f_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit
    SLH-DSA-SHAKE-192s key generation, or the handle's DRBG.
- - `InvalidInput = 5`: the handle was instantiated by another process.
+ - `InvalidInput = 5`: the handle was instantiated by another process, or
+   was in use by a thread of another process at a `fork`.
  - `Busy = 32`: the handle is in use by another call.
  - `RbgTooWeak = 31`: the DRBG's security strength is below 192 bits;
    nothing is drawn.
@@ -4561,7 +4632,8 @@ int oxi_slh_dsa_shake_192s_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit
    SLH-DSA-SHAKE-192f key generation, or the handle's DRBG.
- - `InvalidInput = 5`: the handle was instantiated by another process.
+ - `InvalidInput = 5`: the handle was instantiated by another process, or
+   was in use by a thread of another process at a `fork`.
  - `Busy = 32`: the handle is in use by another call.
  - `RbgTooWeak = 31`: the DRBG's security strength is below 192 bits;
    nothing is drawn.
@@ -4603,7 +4675,8 @@ int oxi_slh_dsa_shake_192f_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit
    SLH-DSA-SHAKE-256s key generation, or the handle's DRBG.
- - `InvalidInput = 5`: the handle was instantiated by another process.
+ - `InvalidInput = 5`: the handle was instantiated by another process, or
+   was in use by a thread of another process at a `fork`.
  - `Busy = 32`: the handle is in use by another call.
  - `RbgTooWeak = 31`: the DRBG's security strength is below 256 bits;
    nothing is drawn.
@@ -4645,7 +4718,8 @@ int oxi_slh_dsa_shake_256s_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk
  - `NotOperational = 1`: the module is not operational.
  - `AlgorithmRestricted = 6`: the active profile does not admit
    SLH-DSA-SHAKE-256f key generation, or the handle's DRBG.
- - `InvalidInput = 5`: the handle was instantiated by another process.
+ - `InvalidInput = 5`: the handle was instantiated by another process, or
+   was in use by a thread of another process at a `fork`.
  - `Busy = 32`: the handle is in use by another call.
  - `RbgTooWeak = 31`: the DRBG's security strength is below 256 bits;
    nothing is drawn.
@@ -4699,9 +4773,8 @@ int oxi_slh_dsa_shake_256f_keygen_rbg(OxiDrbg *rbg, uint8_t *pk_out, uint8_t *sk
 
  # Safety
 
- All pointer/length pairs must be valid. `pk_out` and `sk_out`
- must each be non-NULL writable pointers to ≥64 and ≥128 bytes
- respectively.
+ Each non-NULL pointer must be valid: `xi_ptr` for reads of 96 bytes,
+ `pk_out` for writes of 64 bytes and `sk_out` for writes of 128 bytes.
  */
 int oxi_slh_dsa_sha2_256s_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out);
 
@@ -4731,8 +4804,9 @@ int oxi_slh_dsa_sha2_256s_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t
 
  # Safety
 
- All pointer/length pairs must be valid. `sig_out` must be a non-NULL
- writable pointer to ≥29 792 bytes.
+ Each non-NULL pointer must be valid: `sk_ptr` for reads of 128 bytes,
+ `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes, and `sig_out`
+ for writes of 29 792 bytes.
  */
 int oxi_slh_dsa_sha2_256s_sign(const uint8_t *sk_ptr,
                                const uint8_t *msg_ptr,
@@ -4761,7 +4835,9 @@ int oxi_slh_dsa_sha2_256s_sign(const uint8_t *sk_ptr,
 
  # Safety
 
- All pointer/length pairs must be valid.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 64 bytes,
+ `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes and `sig_ptr`
+ of 29 792 bytes.
  */
 int oxi_slh_dsa_sha2_256s_verify(const uint8_t *pk_ptr,
                                  const uint8_t *msg_ptr,
@@ -4792,7 +4868,8 @@ int oxi_slh_dsa_sha2_256s_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- All pointer/length pairs must be valid.
+ Each non-NULL pointer must be valid: `xi_ptr` for reads of 48 bytes,
+ `pk_out` for writes of 32 bytes and `sk_out` for writes of 64 bytes.
  */
 int oxi_slh_dsa_sha2_128s_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out);
 
@@ -4822,8 +4899,9 @@ int oxi_slh_dsa_sha2_128s_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t
 
  # Safety
 
- All pointer/length pairs must be valid. `sig_out` must be a non-NULL
- writable pointer to ≥7 856 bytes.
+ Each non-NULL pointer must be valid: `sk_ptr` for reads of 64 bytes,
+ `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes, and `sig_out`
+ for writes of 7 856 bytes.
  */
 int oxi_slh_dsa_sha2_128s_sign(const uint8_t *sk_ptr,
                                const uint8_t *msg_ptr,
@@ -4852,7 +4930,9 @@ int oxi_slh_dsa_sha2_128s_sign(const uint8_t *sk_ptr,
 
  # Safety
 
- All pointer/length pairs must be valid.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 32 bytes,
+ `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes and `sig_ptr`
+ of 7 856 bytes.
  */
 int oxi_slh_dsa_sha2_128s_verify(const uint8_t *pk_ptr,
                                  const uint8_t *msg_ptr,
@@ -4883,7 +4963,8 @@ int oxi_slh_dsa_sha2_128s_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- All pointer/length pairs must be valid.
+ Each non-NULL pointer must be valid: `xi_ptr` for reads of 48 bytes,
+ `pk_out` for writes of 32 bytes and `sk_out` for writes of 64 bytes.
  */
 int oxi_slh_dsa_sha2_128f_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out);
 
@@ -4914,8 +4995,9 @@ int oxi_slh_dsa_sha2_128f_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t
 
  # Safety
 
- All pointer/length pairs must be valid. `sig_out` must be a non-NULL
- writable pointer to ≥17 088 bytes.
+ Each non-NULL pointer must be valid: `sk_ptr` for reads of 64 bytes,
+ `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes, and `sig_out`
+ for writes of 17 088 bytes.
  */
 int oxi_slh_dsa_sha2_128f_sign(const uint8_t *sk_ptr,
                                const uint8_t *msg_ptr,
@@ -4944,7 +5026,9 @@ int oxi_slh_dsa_sha2_128f_sign(const uint8_t *sk_ptr,
 
  # Safety
 
- All pointer/length pairs must be valid.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 32 bytes,
+ `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes and `sig_ptr`
+ of 17 088 bytes.
  */
 int oxi_slh_dsa_sha2_128f_verify(const uint8_t *pk_ptr,
                                  const uint8_t *msg_ptr,
@@ -4979,7 +5063,8 @@ int oxi_slh_dsa_sha2_128f_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- All pointer/length pairs must be valid.
+ Each non-NULL pointer must be valid: `xi_ptr` for reads of 72 bytes,
+ `pk_out` for writes of 48 bytes and `sk_out` for writes of 96 bytes.
  */
 int oxi_slh_dsa_sha2_192s_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out);
 
@@ -5010,8 +5095,9 @@ int oxi_slh_dsa_sha2_192s_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t
 
  # Safety
 
- All pointer/length pairs must be valid. `sig_out` must be a non-NULL
- writable pointer to ≥16 224 bytes.
+ Each non-NULL pointer must be valid: `sk_ptr` for reads of 96 bytes,
+ `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes, and `sig_out`
+ for writes of 16 224 bytes.
  */
 int oxi_slh_dsa_sha2_192s_sign(const uint8_t *sk_ptr,
                                const uint8_t *msg_ptr,
@@ -5040,7 +5126,9 @@ int oxi_slh_dsa_sha2_192s_sign(const uint8_t *sk_ptr,
 
  # Safety
 
- All pointer/length pairs must be valid.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes and `sig_ptr`
+ of 16 224 bytes.
  */
 int oxi_slh_dsa_sha2_192s_verify(const uint8_t *pk_ptr,
                                  const uint8_t *msg_ptr,
@@ -5061,6 +5149,9 @@ int oxi_slh_dsa_sha2_192s_verify(const uint8_t *pk_ptr,
  approved key generation service. It is removed at ABI 5, the next ABI
  number.
 
+ Buffers: `xi_ptr`, 72 bytes; `pk_out`, 48 writable bytes; `sk_out`, 96
+ writable bytes.
+
  Returns `Ok = 0` on success, `NullPointer = 10` for a NULL pointer,
  `NotOperational = 1` when the module is not operational,
  `AlgorithmRestricted = 6` when the active profile does not admit
@@ -5071,7 +5162,8 @@ int oxi_slh_dsa_sha2_192s_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- All pointer/length pairs must be valid.
+ Each non-NULL pointer must be valid: `xi_ptr` for reads of 72 bytes,
+ `pk_out` for writes of 48 bytes and `sk_out` for writes of 96 bytes.
  */
 int oxi_slh_dsa_sha2_192f_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out);
 
@@ -5102,8 +5194,9 @@ int oxi_slh_dsa_sha2_192f_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t
 
  # Safety
 
- All pointer/length pairs must be valid. `sig_out` must be a non-NULL
- writable pointer to ≥35 664 bytes.
+ Each non-NULL pointer must be valid: `sk_ptr` for reads of 96 bytes,
+ `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes, and `sig_out`
+ for writes of 35 664 bytes.
  */
 int oxi_slh_dsa_sha2_192f_sign(const uint8_t *sk_ptr,
                                const uint8_t *msg_ptr,
@@ -5132,7 +5225,9 @@ int oxi_slh_dsa_sha2_192f_sign(const uint8_t *sk_ptr,
 
  # Safety
 
- All pointer/length pairs must be valid.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes and `sig_ptr`
+ of 35 664 bytes.
  */
 int oxi_slh_dsa_sha2_192f_verify(const uint8_t *pk_ptr,
                                  const uint8_t *msg_ptr,
@@ -5153,6 +5248,9 @@ int oxi_slh_dsa_sha2_192f_verify(const uint8_t *pk_ptr,
  approved key generation service. It is removed at ABI 5, the next ABI
  number.
 
+ Buffers: `xi_ptr`, 96 bytes; `pk_out`, 64 writable bytes; `sk_out`, 128
+ writable bytes.
+
  Returns `Ok = 0` on success, `NullPointer = 10` for a NULL pointer,
  `NotOperational = 1` when the module is not operational,
  `AlgorithmRestricted = 6` when the active profile does not admit
@@ -5163,7 +5261,8 @@ int oxi_slh_dsa_sha2_192f_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- All pointer/length pairs must be valid.
+ Each non-NULL pointer must be valid: `xi_ptr` for reads of 96 bytes,
+ `pk_out` for writes of 64 bytes and `sk_out` for writes of 128 bytes.
  */
 int oxi_slh_dsa_sha2_256f_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out);
 
@@ -5194,8 +5293,9 @@ int oxi_slh_dsa_sha2_256f_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t
 
  # Safety
 
- All pointer/length pairs must be valid. `sig_out` must be a non-NULL
- writable pointer to ≥49 856 bytes.
+ Each non-NULL pointer must be valid: `sk_ptr` for reads of 128 bytes,
+ `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes, and `sig_out`
+ for writes of 49 856 bytes.
  */
 int oxi_slh_dsa_sha2_256f_sign(const uint8_t *sk_ptr,
                                const uint8_t *msg_ptr,
@@ -5224,7 +5324,9 @@ int oxi_slh_dsa_sha2_256f_sign(const uint8_t *sk_ptr,
 
  # Safety
 
- All pointer/length pairs must be valid.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 64 bytes,
+ `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes and `sig_ptr`
+ of 49 856 bytes.
  */
 int oxi_slh_dsa_sha2_256f_verify(const uint8_t *pk_ptr,
                                  const uint8_t *msg_ptr,
@@ -5245,6 +5347,9 @@ int oxi_slh_dsa_sha2_256f_verify(const uint8_t *pk_ptr,
  approved key generation service. It is removed at ABI 5, the next ABI
  number.
 
+ Buffers: `xi_ptr`, 48 bytes; `pk_out`, 32 writable bytes; `sk_out`, 64
+ writable bytes.
+
  Returns `Ok = 0` on success, `NullPointer = 10` for a NULL pointer,
  `NotOperational = 1` when the module is not operational,
  `AlgorithmRestricted = 6` when the active profile does not admit
@@ -5255,7 +5360,8 @@ int oxi_slh_dsa_sha2_256f_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- All pointer/length pairs must be valid.
+ Each non-NULL pointer must be valid: `xi_ptr` for reads of 48 bytes,
+ `pk_out` for writes of 32 bytes and `sk_out` for writes of 64 bytes.
  */
 int oxi_slh_dsa_shake_128s_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out);
 
@@ -5285,8 +5391,9 @@ int oxi_slh_dsa_shake_128s_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_
 
  # Safety
 
- All pointer/length pairs must be valid. `sig_out` must be a non-NULL
- writable pointer to ≥7 856 bytes.
+ Each non-NULL pointer must be valid: `sk_ptr` for reads of 64 bytes,
+ `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes, and `sig_out`
+ for writes of 7 856 bytes.
  */
 int oxi_slh_dsa_shake_128s_sign(const uint8_t *sk_ptr,
                                 const uint8_t *msg_ptr,
@@ -5315,7 +5422,9 @@ int oxi_slh_dsa_shake_128s_sign(const uint8_t *sk_ptr,
 
  # Safety
 
- All pointer/length pairs must be valid.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 32 bytes,
+ `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes and `sig_ptr`
+ of 7 856 bytes.
  */
 int oxi_slh_dsa_shake_128s_verify(const uint8_t *pk_ptr,
                                   const uint8_t *msg_ptr,
@@ -5336,6 +5445,9 @@ int oxi_slh_dsa_shake_128s_verify(const uint8_t *pk_ptr,
  approved key generation service. It is removed at ABI 5, the next ABI
  number.
 
+ Buffers: `xi_ptr`, 48 bytes; `pk_out`, 32 writable bytes; `sk_out`, 64
+ writable bytes.
+
  Returns `Ok = 0` on success, `NullPointer = 10` for a NULL pointer,
  `NotOperational = 1` when the module is not operational,
  `AlgorithmRestricted = 6` when the active profile does not admit
@@ -5346,7 +5458,8 @@ int oxi_slh_dsa_shake_128s_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- All pointer/length pairs must be valid.
+ Each non-NULL pointer must be valid: `xi_ptr` for reads of 48 bytes,
+ `pk_out` for writes of 32 bytes and `sk_out` for writes of 64 bytes.
  */
 int oxi_slh_dsa_shake_128f_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out);
 
@@ -5377,8 +5490,9 @@ int oxi_slh_dsa_shake_128f_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_
 
  # Safety
 
- All pointer/length pairs must be valid. `sig_out` must be a non-NULL
- writable pointer to ≥17 088 bytes.
+ Each non-NULL pointer must be valid: `sk_ptr` for reads of 64 bytes,
+ `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes, and `sig_out`
+ for writes of 17 088 bytes.
  */
 int oxi_slh_dsa_shake_128f_sign(const uint8_t *sk_ptr,
                                 const uint8_t *msg_ptr,
@@ -5407,7 +5521,9 @@ int oxi_slh_dsa_shake_128f_sign(const uint8_t *sk_ptr,
 
  # Safety
 
- All pointer/length pairs must be valid.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 32 bytes,
+ `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes and `sig_ptr`
+ of 17 088 bytes.
  */
 int oxi_slh_dsa_shake_128f_verify(const uint8_t *pk_ptr,
                                   const uint8_t *msg_ptr,
@@ -5428,6 +5544,9 @@ int oxi_slh_dsa_shake_128f_verify(const uint8_t *pk_ptr,
  approved key generation service. It is removed at ABI 5, the next ABI
  number.
 
+ Buffers: `xi_ptr`, 72 bytes; `pk_out`, 48 writable bytes; `sk_out`, 96
+ writable bytes.
+
  Returns `Ok = 0` on success, `NullPointer = 10` for a NULL pointer,
  `NotOperational = 1` when the module is not operational,
  `AlgorithmRestricted = 6` when the active profile does not admit
@@ -5438,7 +5557,8 @@ int oxi_slh_dsa_shake_128f_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- All pointer/length pairs must be valid.
+ Each non-NULL pointer must be valid: `xi_ptr` for reads of 72 bytes,
+ `pk_out` for writes of 48 bytes and `sk_out` for writes of 96 bytes.
  */
 int oxi_slh_dsa_shake_192s_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out);
 
@@ -5469,8 +5589,9 @@ int oxi_slh_dsa_shake_192s_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_
 
  # Safety
 
- All pointer/length pairs must be valid. `sig_out` must be a non-NULL
- writable pointer to ≥16 224 bytes.
+ Each non-NULL pointer must be valid: `sk_ptr` for reads of 96 bytes,
+ `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes, and `sig_out`
+ for writes of 16 224 bytes.
  */
 int oxi_slh_dsa_shake_192s_sign(const uint8_t *sk_ptr,
                                 const uint8_t *msg_ptr,
@@ -5499,7 +5620,9 @@ int oxi_slh_dsa_shake_192s_sign(const uint8_t *sk_ptr,
 
  # Safety
 
- All pointer/length pairs must be valid.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes and `sig_ptr`
+ of 16 224 bytes.
  */
 int oxi_slh_dsa_shake_192s_verify(const uint8_t *pk_ptr,
                                   const uint8_t *msg_ptr,
@@ -5520,6 +5643,9 @@ int oxi_slh_dsa_shake_192s_verify(const uint8_t *pk_ptr,
  approved key generation service. It is removed at ABI 5, the next ABI
  number.
 
+ Buffers: `xi_ptr`, 72 bytes; `pk_out`, 48 writable bytes; `sk_out`, 96
+ writable bytes.
+
  Returns `Ok = 0` on success, `NullPointer = 10` for a NULL pointer,
  `NotOperational = 1` when the module is not operational,
  `AlgorithmRestricted = 6` when the active profile does not admit
@@ -5530,7 +5656,8 @@ int oxi_slh_dsa_shake_192s_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- All pointer/length pairs must be valid.
+ Each non-NULL pointer must be valid: `xi_ptr` for reads of 72 bytes,
+ `pk_out` for writes of 48 bytes and `sk_out` for writes of 96 bytes.
  */
 int oxi_slh_dsa_shake_192f_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out);
 
@@ -5561,8 +5688,9 @@ int oxi_slh_dsa_shake_192f_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_
 
  # Safety
 
- All pointer/length pairs must be valid. `sig_out` must be a non-NULL
- writable pointer to ≥35 664 bytes.
+ Each non-NULL pointer must be valid: `sk_ptr` for reads of 96 bytes,
+ `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes, and `sig_out`
+ for writes of 35 664 bytes.
  */
 int oxi_slh_dsa_shake_192f_sign(const uint8_t *sk_ptr,
                                 const uint8_t *msg_ptr,
@@ -5591,7 +5719,9 @@ int oxi_slh_dsa_shake_192f_sign(const uint8_t *sk_ptr,
 
  # Safety
 
- All pointer/length pairs must be valid.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes and `sig_ptr`
+ of 35 664 bytes.
  */
 int oxi_slh_dsa_shake_192f_verify(const uint8_t *pk_ptr,
                                   const uint8_t *msg_ptr,
@@ -5612,6 +5742,9 @@ int oxi_slh_dsa_shake_192f_verify(const uint8_t *pk_ptr,
  approved key generation service. It is removed at ABI 5, the next ABI
  number.
 
+ Buffers: `xi_ptr`, 96 bytes; `pk_out`, 64 writable bytes; `sk_out`, 128
+ writable bytes.
+
  Returns `Ok = 0` on success, `NullPointer = 10` for a NULL pointer,
  `NotOperational = 1` when the module is not operational,
  `AlgorithmRestricted = 6` when the active profile does not admit
@@ -5622,7 +5755,8 @@ int oxi_slh_dsa_shake_192f_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- All pointer/length pairs must be valid.
+ Each non-NULL pointer must be valid: `xi_ptr` for reads of 96 bytes,
+ `pk_out` for writes of 64 bytes and `sk_out` for writes of 128 bytes.
  */
 int oxi_slh_dsa_shake_256s_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out);
 
@@ -5653,8 +5787,9 @@ int oxi_slh_dsa_shake_256s_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_
 
  # Safety
 
- All pointer/length pairs must be valid. `sig_out` must be a non-NULL
- writable pointer to ≥29 792 bytes.
+ Each non-NULL pointer must be valid: `sk_ptr` for reads of 128 bytes,
+ `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes, and `sig_out`
+ for writes of 29 792 bytes.
  */
 int oxi_slh_dsa_shake_256s_sign(const uint8_t *sk_ptr,
                                 const uint8_t *msg_ptr,
@@ -5683,7 +5818,9 @@ int oxi_slh_dsa_shake_256s_sign(const uint8_t *sk_ptr,
 
  # Safety
 
- All pointer/length pairs must be valid.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 64 bytes,
+ `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes and `sig_ptr`
+ of 29 792 bytes.
  */
 int oxi_slh_dsa_shake_256s_verify(const uint8_t *pk_ptr,
                                   const uint8_t *msg_ptr,
@@ -5704,6 +5841,9 @@ int oxi_slh_dsa_shake_256s_verify(const uint8_t *pk_ptr,
  approved key generation service. It is removed at ABI 5, the next ABI
  number.
 
+ Buffers: `xi_ptr`, 96 bytes; `pk_out`, 64 writable bytes; `sk_out`, 128
+ writable bytes.
+
  Returns `Ok = 0` on success, `NullPointer = 10` for a NULL pointer,
  `NotOperational = 1` when the module is not operational,
  `AlgorithmRestricted = 6` when the active profile does not admit
@@ -5714,7 +5854,8 @@ int oxi_slh_dsa_shake_256s_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- All pointer/length pairs must be valid.
+ Each non-NULL pointer must be valid: `xi_ptr` for reads of 96 bytes,
+ `pk_out` for writes of 64 bytes and `sk_out` for writes of 128 bytes.
  */
 int oxi_slh_dsa_shake_256f_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_t *sk_out);
 
@@ -5745,8 +5886,9 @@ int oxi_slh_dsa_shake_256f_keygen(const uint8_t *xi_ptr, uint8_t *pk_out, uint8_
 
  # Safety
 
- All pointer/length pairs must be valid. `sig_out` must be a non-NULL
- writable pointer to ≥49 856 bytes.
+ Each non-NULL pointer must be valid: `sk_ptr` for reads of 128 bytes,
+ `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes, and `sig_out`
+ for writes of 49 856 bytes.
  */
 int oxi_slh_dsa_shake_256f_sign(const uint8_t *sk_ptr,
                                 const uint8_t *msg_ptr,
@@ -5775,7 +5917,9 @@ int oxi_slh_dsa_shake_256f_sign(const uint8_t *sk_ptr,
 
  # Safety
 
- All pointer/length pairs must be valid.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 64 bytes,
+ `msg_ptr` of `msg_len` bytes, `ctx_ptr` of `ctx_len` bytes and `sig_ptr`
+ of 49 856 bytes.
  */
 int oxi_slh_dsa_shake_256f_verify(const uint8_t *pk_ptr,
                                   const uint8_t *msg_ptr,
@@ -5801,9 +5945,8 @@ int oxi_slh_dsa_shake_256f_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must be valid for
- `msg_len` bytes (NULL with len=0 is permitted). `sig_ptr` must
- be valid for 2508 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2508 bytes.
  */
 int oxi_lms_verify(const uint8_t *pk_ptr,
                    const uint8_t *msg_ptr,
@@ -5815,8 +5958,7 @@ int oxi_lms_verify(const uint8_t *pk_ptr,
  §4.1–§4.4 parameter pairs its public key names.
 
  Reads the LMS and LM-OTS typecodes from the first 8 bytes of the
- `pk_len`-byte public key and verifies through that pair's gated
- `verify`, as `oxicrypt_lms::verify_any` does.
+ `pk_len`-byte public key and verifies under the pair they name.
 
  Returns `OxiResult::Ok = 0` for a valid signature,
  `OxiResult::InvalidInput = 5` when the input names no pair (fewer than
@@ -5824,15 +5966,15 @@ int oxi_lms_verify(const uint8_t *pk_ptr,
  `sig_len` that is not the named pair's), `OxiResult::TagMismatch = 22`
  when the named pair's verifier rejects the signature,
  `NullPointer = 10` if a pointer is NULL with a non-zero length,
- `InvalidInput = 5` also if a length exceeds `PTRDIFF_MAX`, and
- `NotOperational = 1` or `AlgorithmRestricted = 6` from the named pair's
- gate.
+ `InvalidInput = 5` also if a length exceeds `PTRDIFF_MAX`,
+ `NotOperational = 1` when the module is not operational, or
+ `AlgorithmRestricted = 6` when the active profile does not admit the
+ named pair.
 
  # Safety
 
- `pk_ptr` must be valid for `pk_len` bytes, `msg_ptr` for `msg_len`
- bytes and `sig_ptr` for `sig_len` bytes. Each may be NULL only when
- its length is 0.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of `pk_len`
+ bytes, `msg_ptr` of `msg_len` bytes and `sig_ptr` of `sig_len` bytes.
  */
 int oxi_lms_verify_any(const uint8_t *pk_ptr,
                        uintptr_t pk_len,
@@ -5856,9 +5998,8 @@ int oxi_lms_verify_any(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 8684 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 8684 bytes.
  */
 int oxi_lms_sha256_m32_h5_w1_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -5880,9 +6021,8 @@ int oxi_lms_sha256_m32_h5_w1_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 4460 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 4460 bytes.
  */
 int oxi_lms_sha256_m32_h5_w2_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -5904,9 +6044,8 @@ int oxi_lms_sha256_m32_h5_w2_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 2348 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2348 bytes.
  */
 int oxi_lms_sha256_m32_h5_w4_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -5928,9 +6067,8 @@ int oxi_lms_sha256_m32_h5_w4_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 1292 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1292 bytes.
  */
 int oxi_lms_sha256_m32_h5_w8_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -5952,9 +6090,8 @@ int oxi_lms_sha256_m32_h5_w8_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 8844 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 8844 bytes.
  */
 int oxi_lms_sha256_m32_h10_w1_verify(const uint8_t *pk_ptr,
                                      const uint8_t *msg_ptr,
@@ -5976,9 +6113,8 @@ int oxi_lms_sha256_m32_h10_w1_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 4620 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 4620 bytes.
  */
 int oxi_lms_sha256_m32_h10_w2_verify(const uint8_t *pk_ptr,
                                      const uint8_t *msg_ptr,
@@ -6000,9 +6136,8 @@ int oxi_lms_sha256_m32_h10_w2_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 2508 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2508 bytes.
  */
 int oxi_lms_sha256_m32_h10_w4_verify(const uint8_t *pk_ptr,
                                      const uint8_t *msg_ptr,
@@ -6024,9 +6159,8 @@ int oxi_lms_sha256_m32_h10_w4_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 1452 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1452 bytes.
  */
 int oxi_lms_sha256_m32_h10_w8_verify(const uint8_t *pk_ptr,
                                      const uint8_t *msg_ptr,
@@ -6048,9 +6182,8 @@ int oxi_lms_sha256_m32_h10_w8_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 9004 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 9004 bytes.
  */
 int oxi_lms_sha256_m32_h15_w1_verify(const uint8_t *pk_ptr,
                                      const uint8_t *msg_ptr,
@@ -6072,9 +6205,8 @@ int oxi_lms_sha256_m32_h15_w1_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 4780 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 4780 bytes.
  */
 int oxi_lms_sha256_m32_h15_w2_verify(const uint8_t *pk_ptr,
                                      const uint8_t *msg_ptr,
@@ -6096,9 +6228,8 @@ int oxi_lms_sha256_m32_h15_w2_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 2668 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2668 bytes.
  */
 int oxi_lms_sha256_m32_h15_w4_verify(const uint8_t *pk_ptr,
                                      const uint8_t *msg_ptr,
@@ -6120,9 +6251,8 @@ int oxi_lms_sha256_m32_h15_w4_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 1612 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1612 bytes.
  */
 int oxi_lms_sha256_m32_h15_w8_verify(const uint8_t *pk_ptr,
                                      const uint8_t *msg_ptr,
@@ -6144,9 +6274,8 @@ int oxi_lms_sha256_m32_h15_w8_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 9164 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 9164 bytes.
  */
 int oxi_lms_sha256_m32_h20_w1_verify(const uint8_t *pk_ptr,
                                      const uint8_t *msg_ptr,
@@ -6168,9 +6297,8 @@ int oxi_lms_sha256_m32_h20_w1_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 4940 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 4940 bytes.
  */
 int oxi_lms_sha256_m32_h20_w2_verify(const uint8_t *pk_ptr,
                                      const uint8_t *msg_ptr,
@@ -6192,9 +6320,8 @@ int oxi_lms_sha256_m32_h20_w2_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 2828 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2828 bytes.
  */
 int oxi_lms_sha256_m32_h20_w4_verify(const uint8_t *pk_ptr,
                                      const uint8_t *msg_ptr,
@@ -6216,9 +6343,8 @@ int oxi_lms_sha256_m32_h20_w4_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 1772 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1772 bytes.
  */
 int oxi_lms_sha256_m32_h20_w8_verify(const uint8_t *pk_ptr,
                                      const uint8_t *msg_ptr,
@@ -6240,9 +6366,8 @@ int oxi_lms_sha256_m32_h20_w8_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 9324 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 9324 bytes.
  */
 int oxi_lms_sha256_m32_h25_w1_verify(const uint8_t *pk_ptr,
                                      const uint8_t *msg_ptr,
@@ -6264,9 +6389,8 @@ int oxi_lms_sha256_m32_h25_w1_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 5100 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 5100 bytes.
  */
 int oxi_lms_sha256_m32_h25_w2_verify(const uint8_t *pk_ptr,
                                      const uint8_t *msg_ptr,
@@ -6288,9 +6412,8 @@ int oxi_lms_sha256_m32_h25_w2_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 2988 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2988 bytes.
  */
 int oxi_lms_sha256_m32_h25_w4_verify(const uint8_t *pk_ptr,
                                      const uint8_t *msg_ptr,
@@ -6312,9 +6435,8 @@ int oxi_lms_sha256_m32_h25_w4_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 1932 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1932 bytes.
  */
 int oxi_lms_sha256_m32_h25_w8_verify(const uint8_t *pk_ptr,
                                      const uint8_t *msg_ptr,
@@ -6336,9 +6458,8 @@ int oxi_lms_sha256_m32_h25_w8_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 4956 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 4956 bytes.
  */
 int oxi_lms_sha256_m24_h5_w1_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -6360,9 +6481,8 @@ int oxi_lms_sha256_m24_h5_w1_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 2580 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2580 bytes.
  */
 int oxi_lms_sha256_m24_h5_w2_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -6384,9 +6504,8 @@ int oxi_lms_sha256_m24_h5_w2_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 1380 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1380 bytes.
  */
 int oxi_lms_sha256_m24_h5_w4_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -6408,9 +6527,8 @@ int oxi_lms_sha256_m24_h5_w4_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 780 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 780 bytes.
  */
 int oxi_lms_sha256_m24_h5_w8_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -6432,9 +6550,8 @@ int oxi_lms_sha256_m24_h5_w8_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 5076 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 5076 bytes.
  */
 int oxi_lms_sha256_m24_h10_w1_verify(const uint8_t *pk_ptr,
                                      const uint8_t *msg_ptr,
@@ -6456,9 +6573,8 @@ int oxi_lms_sha256_m24_h10_w1_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 2700 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2700 bytes.
  */
 int oxi_lms_sha256_m24_h10_w2_verify(const uint8_t *pk_ptr,
                                      const uint8_t *msg_ptr,
@@ -6480,9 +6596,8 @@ int oxi_lms_sha256_m24_h10_w2_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 1500 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1500 bytes.
  */
 int oxi_lms_sha256_m24_h10_w4_verify(const uint8_t *pk_ptr,
                                      const uint8_t *msg_ptr,
@@ -6504,9 +6619,8 @@ int oxi_lms_sha256_m24_h10_w4_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 900 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 900 bytes.
  */
 int oxi_lms_sha256_m24_h10_w8_verify(const uint8_t *pk_ptr,
                                      const uint8_t *msg_ptr,
@@ -6528,9 +6642,8 @@ int oxi_lms_sha256_m24_h10_w8_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 5196 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 5196 bytes.
  */
 int oxi_lms_sha256_m24_h15_w1_verify(const uint8_t *pk_ptr,
                                      const uint8_t *msg_ptr,
@@ -6552,9 +6665,8 @@ int oxi_lms_sha256_m24_h15_w1_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 2820 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2820 bytes.
  */
 int oxi_lms_sha256_m24_h15_w2_verify(const uint8_t *pk_ptr,
                                      const uint8_t *msg_ptr,
@@ -6576,9 +6688,8 @@ int oxi_lms_sha256_m24_h15_w2_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 1620 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1620 bytes.
  */
 int oxi_lms_sha256_m24_h15_w4_verify(const uint8_t *pk_ptr,
                                      const uint8_t *msg_ptr,
@@ -6600,9 +6711,8 @@ int oxi_lms_sha256_m24_h15_w4_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 1020 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1020 bytes.
  */
 int oxi_lms_sha256_m24_h15_w8_verify(const uint8_t *pk_ptr,
                                      const uint8_t *msg_ptr,
@@ -6624,9 +6734,8 @@ int oxi_lms_sha256_m24_h15_w8_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 5316 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 5316 bytes.
  */
 int oxi_lms_sha256_m24_h20_w1_verify(const uint8_t *pk_ptr,
                                      const uint8_t *msg_ptr,
@@ -6648,9 +6757,8 @@ int oxi_lms_sha256_m24_h20_w1_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 2940 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2940 bytes.
  */
 int oxi_lms_sha256_m24_h20_w2_verify(const uint8_t *pk_ptr,
                                      const uint8_t *msg_ptr,
@@ -6672,9 +6780,8 @@ int oxi_lms_sha256_m24_h20_w2_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 1740 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1740 bytes.
  */
 int oxi_lms_sha256_m24_h20_w4_verify(const uint8_t *pk_ptr,
                                      const uint8_t *msg_ptr,
@@ -6696,9 +6803,8 @@ int oxi_lms_sha256_m24_h20_w4_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 1140 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1140 bytes.
  */
 int oxi_lms_sha256_m24_h20_w8_verify(const uint8_t *pk_ptr,
                                      const uint8_t *msg_ptr,
@@ -6720,9 +6826,8 @@ int oxi_lms_sha256_m24_h20_w8_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 5436 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 5436 bytes.
  */
 int oxi_lms_sha256_m24_h25_w1_verify(const uint8_t *pk_ptr,
                                      const uint8_t *msg_ptr,
@@ -6744,9 +6849,8 @@ int oxi_lms_sha256_m24_h25_w1_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 3060 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 3060 bytes.
  */
 int oxi_lms_sha256_m24_h25_w2_verify(const uint8_t *pk_ptr,
                                      const uint8_t *msg_ptr,
@@ -6768,9 +6872,8 @@ int oxi_lms_sha256_m24_h25_w2_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 1860 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1860 bytes.
  */
 int oxi_lms_sha256_m24_h25_w4_verify(const uint8_t *pk_ptr,
                                      const uint8_t *msg_ptr,
@@ -6792,9 +6895,8 @@ int oxi_lms_sha256_m24_h25_w4_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 1260 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1260 bytes.
  */
 int oxi_lms_sha256_m24_h25_w8_verify(const uint8_t *pk_ptr,
                                      const uint8_t *msg_ptr,
@@ -6816,9 +6918,8 @@ int oxi_lms_sha256_m24_h25_w8_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 8684 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 8684 bytes.
  */
 int oxi_lms_shake_m32_h5_w1_verify(const uint8_t *pk_ptr,
                                    const uint8_t *msg_ptr,
@@ -6840,9 +6941,8 @@ int oxi_lms_shake_m32_h5_w1_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 4460 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 4460 bytes.
  */
 int oxi_lms_shake_m32_h5_w2_verify(const uint8_t *pk_ptr,
                                    const uint8_t *msg_ptr,
@@ -6864,9 +6964,8 @@ int oxi_lms_shake_m32_h5_w2_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 2348 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2348 bytes.
  */
 int oxi_lms_shake_m32_h5_w4_verify(const uint8_t *pk_ptr,
                                    const uint8_t *msg_ptr,
@@ -6888,9 +6987,8 @@ int oxi_lms_shake_m32_h5_w4_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 1292 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1292 bytes.
  */
 int oxi_lms_shake_m32_h5_w8_verify(const uint8_t *pk_ptr,
                                    const uint8_t *msg_ptr,
@@ -6912,9 +7010,8 @@ int oxi_lms_shake_m32_h5_w8_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 8844 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 8844 bytes.
  */
 int oxi_lms_shake_m32_h10_w1_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -6936,9 +7033,8 @@ int oxi_lms_shake_m32_h10_w1_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 4620 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 4620 bytes.
  */
 int oxi_lms_shake_m32_h10_w2_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -6960,9 +7056,8 @@ int oxi_lms_shake_m32_h10_w2_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 2508 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2508 bytes.
  */
 int oxi_lms_shake_m32_h10_w4_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -6984,9 +7079,8 @@ int oxi_lms_shake_m32_h10_w4_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 1452 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1452 bytes.
  */
 int oxi_lms_shake_m32_h10_w8_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -7008,9 +7102,8 @@ int oxi_lms_shake_m32_h10_w8_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 9004 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 9004 bytes.
  */
 int oxi_lms_shake_m32_h15_w1_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -7032,9 +7125,8 @@ int oxi_lms_shake_m32_h15_w1_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 4780 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 4780 bytes.
  */
 int oxi_lms_shake_m32_h15_w2_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -7056,9 +7148,8 @@ int oxi_lms_shake_m32_h15_w2_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 2668 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2668 bytes.
  */
 int oxi_lms_shake_m32_h15_w4_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -7080,9 +7171,8 @@ int oxi_lms_shake_m32_h15_w4_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 1612 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1612 bytes.
  */
 int oxi_lms_shake_m32_h15_w8_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -7104,9 +7194,8 @@ int oxi_lms_shake_m32_h15_w8_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 9164 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 9164 bytes.
  */
 int oxi_lms_shake_m32_h20_w1_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -7128,9 +7217,8 @@ int oxi_lms_shake_m32_h20_w1_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 4940 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 4940 bytes.
  */
 int oxi_lms_shake_m32_h20_w2_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -7152,9 +7240,8 @@ int oxi_lms_shake_m32_h20_w2_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 2828 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2828 bytes.
  */
 int oxi_lms_shake_m32_h20_w4_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -7176,9 +7263,8 @@ int oxi_lms_shake_m32_h20_w4_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 1772 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1772 bytes.
  */
 int oxi_lms_shake_m32_h20_w8_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -7200,9 +7286,8 @@ int oxi_lms_shake_m32_h20_w8_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 9324 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 9324 bytes.
  */
 int oxi_lms_shake_m32_h25_w1_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -7224,9 +7309,8 @@ int oxi_lms_shake_m32_h25_w1_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 5100 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 5100 bytes.
  */
 int oxi_lms_shake_m32_h25_w2_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -7248,9 +7332,8 @@ int oxi_lms_shake_m32_h25_w2_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 2988 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2988 bytes.
  */
 int oxi_lms_shake_m32_h25_w4_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -7272,9 +7355,8 @@ int oxi_lms_shake_m32_h25_w4_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 56 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 1932 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 56 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1932 bytes.
  */
 int oxi_lms_shake_m32_h25_w8_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -7296,9 +7378,8 @@ int oxi_lms_shake_m32_h25_w8_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 4956 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 4956 bytes.
  */
 int oxi_lms_shake_m24_h5_w1_verify(const uint8_t *pk_ptr,
                                    const uint8_t *msg_ptr,
@@ -7320,9 +7401,8 @@ int oxi_lms_shake_m24_h5_w1_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 2580 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2580 bytes.
  */
 int oxi_lms_shake_m24_h5_w2_verify(const uint8_t *pk_ptr,
                                    const uint8_t *msg_ptr,
@@ -7344,9 +7424,8 @@ int oxi_lms_shake_m24_h5_w2_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 1380 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1380 bytes.
  */
 int oxi_lms_shake_m24_h5_w4_verify(const uint8_t *pk_ptr,
                                    const uint8_t *msg_ptr,
@@ -7368,9 +7447,8 @@ int oxi_lms_shake_m24_h5_w4_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 780 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 780 bytes.
  */
 int oxi_lms_shake_m24_h5_w8_verify(const uint8_t *pk_ptr,
                                    const uint8_t *msg_ptr,
@@ -7392,9 +7470,8 @@ int oxi_lms_shake_m24_h5_w8_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 5076 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 5076 bytes.
  */
 int oxi_lms_shake_m24_h10_w1_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -7416,9 +7493,8 @@ int oxi_lms_shake_m24_h10_w1_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 2700 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2700 bytes.
  */
 int oxi_lms_shake_m24_h10_w2_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -7440,9 +7516,8 @@ int oxi_lms_shake_m24_h10_w2_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 1500 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1500 bytes.
  */
 int oxi_lms_shake_m24_h10_w4_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -7464,9 +7539,8 @@ int oxi_lms_shake_m24_h10_w4_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 900 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 900 bytes.
  */
 int oxi_lms_shake_m24_h10_w8_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -7488,9 +7562,8 @@ int oxi_lms_shake_m24_h10_w8_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 5196 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 5196 bytes.
  */
 int oxi_lms_shake_m24_h15_w1_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -7512,9 +7585,8 @@ int oxi_lms_shake_m24_h15_w1_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 2820 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2820 bytes.
  */
 int oxi_lms_shake_m24_h15_w2_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -7536,9 +7608,8 @@ int oxi_lms_shake_m24_h15_w2_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 1620 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1620 bytes.
  */
 int oxi_lms_shake_m24_h15_w4_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -7560,9 +7631,8 @@ int oxi_lms_shake_m24_h15_w4_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 1020 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1020 bytes.
  */
 int oxi_lms_shake_m24_h15_w8_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -7584,9 +7654,8 @@ int oxi_lms_shake_m24_h15_w8_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 5316 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 5316 bytes.
  */
 int oxi_lms_shake_m24_h20_w1_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -7608,9 +7677,8 @@ int oxi_lms_shake_m24_h20_w1_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 2940 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2940 bytes.
  */
 int oxi_lms_shake_m24_h20_w2_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -7632,9 +7700,8 @@ int oxi_lms_shake_m24_h20_w2_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 1740 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1740 bytes.
  */
 int oxi_lms_shake_m24_h20_w4_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -7656,9 +7723,8 @@ int oxi_lms_shake_m24_h20_w4_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 1140 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1140 bytes.
  */
 int oxi_lms_shake_m24_h20_w8_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -7680,9 +7746,8 @@ int oxi_lms_shake_m24_h20_w8_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 5436 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 5436 bytes.
  */
 int oxi_lms_shake_m24_h25_w1_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -7704,9 +7769,8 @@ int oxi_lms_shake_m24_h25_w1_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 3060 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 3060 bytes.
  */
 int oxi_lms_shake_m24_h25_w2_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -7728,9 +7792,8 @@ int oxi_lms_shake_m24_h25_w2_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 1860 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1860 bytes.
  */
 int oxi_lms_shake_m24_h25_w4_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -7752,9 +7815,8 @@ int oxi_lms_shake_m24_h25_w4_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 48 bytes. `msg_ptr` must
- be valid for `msg_len` bytes (NULL with len=0 permitted). `sig_ptr`
- must be valid for 1260 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 48 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 1260 bytes.
  */
 int oxi_lms_shake_m24_h25_w8_verify(const uint8_t *pk_ptr,
                                     const uint8_t *msg_ptr,
@@ -7778,8 +7840,8 @@ int oxi_lms_shake_m24_h25_w8_verify(const uint8_t *pk_ptr,
 
  # Safety
 
- `pk_ptr` must be valid for 68 bytes. `msg_ptr` must be valid for
- `msg_len` bytes. `sig_ptr` must be valid for 2500 bytes.
+ Each non-NULL pointer must be valid for reads: `pk_ptr` of 68 bytes,
+ `msg_ptr` of `msg_len` bytes and `sig_ptr` of 2500 bytes.
  */
 int oxi_xmss_verify(const uint8_t *pk_ptr,
                     const uint8_t *msg_ptr,
@@ -7805,17 +7867,17 @@ int oxi_xmss_verify(const uint8_t *pk_ptr,
  `NotOperational = 1` when the module is not operational;
  `AlgorithmRestricted = 6` when the active
  profile does not admit ECDSA P-256 key generation; the DRBG's codes
- when it produces no output; `RbgOutputRejected = 35` when the scalar
+ when it produces no output (`Busy = 32`, `EntropyUnavailable = 33`,
+ `NotOperational = 1`); `RbgOutputRejected = 35` when the scalar
  sampler has rejected 64 draws; and `ConditionalTestFailed = 3` when the
  pairwise consistency test fails, after which the module is in its
  error state. On any failure `*out_key` is unchanged.
 
  # Safety
 
- `drbg` must be a live, instantiated handle from
- [`oxi_hmac_drbg_sha256_new`] +
- [`oxi_hmac_drbg_sha256_instantiate_from_module`]. `out_key` must be a non-NULL
- writable pointer to a `*mut OxiEcdsaP256PrivateKey`.
+ `drbg` must be NULL or a live handle from [`oxi_hmac_drbg_sha256_new`],
+ not in use by another call. `out_key` must be NULL or valid for the
+ write of one `*mut OxiEcdsaP256PrivateKey`.
  */
 int oxi_ecdsa_p256_private_key_new_generate(OxiHmacDrbgSha256 *drbg,
                                             OxiEcdsaP256PrivateKey **out_key);
@@ -7848,9 +7910,9 @@ void oxi_ecdsa_p256_private_key_free(OxiEcdsaP256PrivateKey *key);
 
  # Safety
 
- `key` must be a live handle from
- [`oxi_ecdsa_p256_private_key_new_generate`]. `public_key_out`
- must be a non-NULL writable pointer to ≥65 bytes.
+ `key` must be NULL or a live handle from
+ [`oxi_ecdsa_p256_private_key_new_generate`]. `public_key_out` must be
+ NULL or valid for writes of 65 bytes.
  */
 int oxi_ecdsa_p256_private_key_public_key(const OxiEcdsaP256PrivateKey *key,
                                           uint8_t *public_key_out);
@@ -7880,9 +7942,7 @@ int oxi_ecdsa_p256_private_key_public_key(const OxiEcdsaP256PrivateKey *key,
  when the module leaves the operational state during the call. Returns
  `OxiResult::NotOperational = 1` if the FIPS module is not in the
  `Operational` state. Returns `OxiResult::AlgorithmRestricted = 6`
- if the active algorithm profile blocks ECDSA-P256 sign (a profile
- MAY allow `EcdsaP256Keygen` but block `EcdsaP256Sign`, in which
- case `_new_generate` succeeds but this fn returns 6).
+ if the active profile does not admit ECDSA P-256 signing.
 
  Returns `OxiResult::Uninstantiated = 8` if the DRBG handle has no
  current instantiation, and `OxiResult::InvalidInput = 5` if it was
@@ -7890,13 +7950,12 @@ int oxi_ecdsa_p256_private_key_public_key(const OxiEcdsaP256PrivateKey *key,
 
  # Safety
 
- `key` must be a live handle from
- [`oxi_ecdsa_p256_private_key_new_generate`]. `drbg` must be a
- live, instantiated handle from [`oxi_hmac_drbg_sha256_new`] +
- [`oxi_hmac_drbg_sha256_instantiate_from_module`]; the caller MUST serialise
- concurrent calls on the same `drbg` pointer, because every call
- mutates the DRBG's state. `msg_ptr` must be valid for `msg_len` bytes.
- `sig_out` must be a non-NULL writable pointer to ≥64 bytes.
+ `key` must be NULL or a live handle from
+ [`oxi_ecdsa_p256_private_key_new_generate`]. `drbg` must be NULL or a
+ live handle from [`oxi_hmac_drbg_sha256_new`]; the caller MUST serialise
+ concurrent calls on the same `drbg` pointer, because every call mutates
+ the DRBG's state. A non-NULL `msg_ptr` must be valid for reads of
+ `msg_len` bytes, and a non-NULL `sig_out` for writes of 64 bytes.
  */
 int oxi_ecdsa_p256_private_key_sign_sha256(const OxiEcdsaP256PrivateKey *key,
                                            OxiHmacDrbgSha256 *drbg,
@@ -7921,17 +7980,17 @@ int oxi_ecdsa_p256_private_key_sign_sha256(const OxiEcdsaP256PrivateKey *key,
  `NotOperational = 1` when the module is not operational;
  `AlgorithmRestricted = 6` when the active
  profile does not admit ECDSA P-384 key generation; the DRBG's codes
- when it produces no output; `RbgOutputRejected = 35` when the scalar
+ when it produces no output (`Busy = 32`, `EntropyUnavailable = 33`,
+ `NotOperational = 1`); `RbgOutputRejected = 35` when the scalar
  sampler has rejected 64 draws; and `ConditionalTestFailed = 3` when the
  pairwise consistency test fails, after which the module is in its
  error state. On any failure `*out_key` is unchanged.
 
  # Safety
 
- `drbg` must be a live, instantiated handle from
- [`oxi_hmac_drbg_sha256_new`] +
- [`oxi_hmac_drbg_sha256_instantiate_from_module`]. `out_key` must be a
- non-NULL writable pointer to a `*mut OxiEcdsaP384PrivateKey`.
+ `drbg` must be NULL or a live handle from [`oxi_hmac_drbg_sha256_new`],
+ not in use by another call. `out_key` must be NULL or valid for the
+ write of one `*mut OxiEcdsaP384PrivateKey`.
  */
 int oxi_ecdsa_p384_private_key_new_generate(OxiHmacDrbgSha256 *drbg,
                                             OxiEcdsaP384PrivateKey **out_key);
@@ -7964,9 +8023,9 @@ void oxi_ecdsa_p384_private_key_free(OxiEcdsaP384PrivateKey *key);
 
  # Safety
 
- `key` must be a live handle from
- [`oxi_ecdsa_p384_private_key_new_generate`]. `public_key_out`
- must be a non-NULL writable pointer to ≥97 bytes.
+ `key` must be NULL or a live handle from
+ [`oxi_ecdsa_p384_private_key_new_generate`]. `public_key_out` must be
+ NULL or valid for writes of 97 bytes.
  */
 int oxi_ecdsa_p384_private_key_public_key(const OxiEcdsaP384PrivateKey *key,
                                           uint8_t *public_key_out);
@@ -7993,10 +8052,8 @@ int oxi_ecdsa_p384_private_key_public_key(const OxiEcdsaP384PrivateKey *key,
  in its error state; `NotOperational = 1` when the module leaves the
  operational state during the call. Returns `OxiResult::NotOperational
  = 1` if the FIPS module is not in the `Operational` state.
- Returns `OxiResult::AlgorithmRestricted = 6` if the active
- algorithm profile blocks ECDSA-P384 sign (a profile MAY allow
- `EcdsaP384Keygen` but block `EcdsaP384Sign`, in which case
- `_new_generate` succeeds but this fn returns 6).
+ Returns `OxiResult::AlgorithmRestricted = 6` if the active profile does
+ not admit ECDSA P-384 signing.
 
  Returns `OxiResult::Uninstantiated = 8` if the DRBG handle has no
  current instantiation, and `OxiResult::InvalidInput = 5` if it was
@@ -8004,12 +8061,12 @@ int oxi_ecdsa_p384_private_key_public_key(const OxiEcdsaP384PrivateKey *key,
 
  # Safety
 
- `key` must be a live handle from
- [`oxi_ecdsa_p384_private_key_new_generate`]. `drbg` must be a
- live, instantiated DRBG handle; serialise concurrent calls per
- the per-call-mutating-handle thread-safety contract.
- `msg_ptr` must be valid for `msg_len` bytes. `sig_out` must be a
- non-NULL writable pointer to ≥96 bytes.
+ `key` must be NULL or a live handle from
+ [`oxi_ecdsa_p384_private_key_new_generate`]. `drbg` must be NULL or a
+ live handle from [`oxi_hmac_drbg_sha256_new`]; the caller MUST serialise
+ concurrent calls on the same `drbg` pointer, because every call mutates
+ the DRBG's state. A non-NULL `msg_ptr` must be valid for reads of
+ `msg_len` bytes, and a non-NULL `sig_out` for writes of 96 bytes.
  */
 int oxi_ecdsa_p384_private_key_sign_sha384(const OxiEcdsaP384PrivateKey *key,
                                            OxiHmacDrbgSha256 *drbg,
@@ -8024,7 +8081,7 @@ int oxi_ecdsa_p384_private_key_sign_sha384(const OxiEcdsaP384PrivateKey *key,
  then running the IG 10.3.A pairwise consistency test on the CRT
  path (sign a fixed probe, verify with the public exponent) before
  returning. `e` must be odd and in `[65537, 2^64)`; in practice, pass
- `65537` (F4).
+ `65537`.
 
  On success, writes a heap-allocated handle pointer through
  `out_key` and returns `OxiResult::Ok = 0`. The caller owns the
@@ -8038,7 +8095,8 @@ int oxi_ecdsa_p384_private_key_sign_sha384(const OxiEcdsaP384PrivateKey *key,
  `AlgorithmRestricted = 6` when the active
  profile does not admit RSA-2048 key generation; `InvalidInput = 5`
  when `e` is even or below 65537 (unproven: no test separates the two
- conditions); the DRBG's codes when it produces no output; `InvalidInput = 5` when prime
+ conditions); the DRBG's codes when it produces no output (`Busy = 32`,
+ `EntropyUnavailable = 33`, `NotOperational = 1`); `InvalidInput = 5` when prime
  sampling exceeds its retry budget; and
  `ConditionalTestFailed = 3` when the pairwise consistency test fails,
  after which the module is in its error state. On any failure
@@ -8046,10 +8104,9 @@ int oxi_ecdsa_p384_private_key_sign_sha384(const OxiEcdsaP384PrivateKey *key,
 
  # Safety
 
- `drbg` must be a live, instantiated handle from
- [`oxi_hmac_drbg_sha256_new`] +
- [`oxi_hmac_drbg_sha256_instantiate_from_module`]. `out_key` must be a non-NULL
- writable pointer to a `*mut OxiRsaPrivateKey2048`.
+ `drbg` must be NULL or a live handle from [`oxi_hmac_drbg_sha256_new`],
+ not in use by another call. `out_key` must be NULL or valid for the
+ write of one `*mut OxiRsaPrivateKey2048`.
  */
 int oxi_rsa_2048_private_key_new_generate(OxiHmacDrbgSha256 *drbg,
                                           uint64_t e,
@@ -8081,8 +8138,8 @@ void oxi_rsa_2048_private_key_free(OxiRsaPrivateKey2048 *key);
 
  # Safety
 
- `key` must be a live handle. `modulus_out` must be a non-NULL
- writable pointer to ≥256 bytes.
+ `key` must be NULL or a live handle. `modulus_out` must be NULL or valid
+ for writes of 256 bytes.
  */
 int oxi_rsa_2048_modulus(const OxiRsaPrivateKey2048 *key, uint8_t *modulus_out);
 
@@ -8099,8 +8156,8 @@ int oxi_rsa_2048_modulus(const OxiRsaPrivateKey2048 *key, uint8_t *modulus_out);
 
  # Safety
 
- `key` must be a live handle. `e_out` must be a non-NULL writable
- pointer to a `uint64_t`.
+ `key` must be NULL or a live handle. `e_out` must be NULL or valid for
+ the write of one `uint64_t`.
  */
 int oxi_rsa_2048_public_exponent(const OxiRsaPrivateKey2048 *key, uint64_t *e_out);
 
@@ -8121,9 +8178,9 @@ int oxi_rsa_2048_public_exponent(const OxiRsaPrivateKey2048 *key, uint64_t *e_ou
 
  # Safety
 
- `key` must be a live handle. `msg_ptr` must be valid for
- `msg_len` bytes. `sig_out` must be a non-NULL writable pointer
- to ≥256 bytes.
+ `key` must be NULL or a live handle. A non-NULL `msg_ptr` must be valid
+ for reads of `msg_len` bytes, and a non-NULL `sig_out` for writes of 256
+ bytes.
  */
 int oxi_rsa_2048_sign_pkcs1_v15_sha256(const OxiRsaPrivateKey2048 *key,
                                        const uint8_t *msg_ptr,
@@ -8144,18 +8201,17 @@ int oxi_rsa_2048_sign_pkcs1_v15_sha256(const OxiRsaPrivateKey2048 *key,
  `NotOperational = 1` outside the `Operational` state, including for a
  handle created before the module entered `Error`;
  `AlgorithmRestricted = 6` if the active profile does not admit RSA-2048
- PSS signing; the DRBG's codes when it produces no output; or
- `InvalidInput = 5` if the signing primitive rejects the key. The
- signature is written only on success.
+ PSS signing; the DRBG's codes when it produces no output (`Busy = 32`,
+ `EntropyUnavailable = 33`, `NotOperational = 1`); or `InvalidInput = 5`
+ if the signing primitive rejects the key. The signature is written only
+ on success.
 
  # Safety
 
- `key` must be a live handle. `drbg` must be a live, instantiated
- DRBG handle; the caller MUST serialise concurrent calls on the
- same `drbg` pointer, because every call mutates the DRBG's
- state. `msg_ptr` must
- be valid for `msg_len` bytes. `sig_out` must be a non-NULL
- writable pointer to ≥256 bytes.
+ `key` and `drbg` must each be NULL or a live handle; the caller MUST
+ serialise concurrent calls on the same `drbg` pointer, because every call
+ mutates the DRBG's state. A non-NULL `msg_ptr` must be valid for reads of
+ `msg_len` bytes, and a non-NULL `sig_out` for writes of 256 bytes.
  */
 int oxi_rsa_2048_sign_pss_sha256(const OxiRsaPrivateKey2048 *key,
                                  OxiHmacDrbgSha256 *drbg,
@@ -8178,17 +8234,21 @@ int oxi_rsa_2048_sign_pss_sha256(const OxiRsaPrivateKey2048 *key,
  `InvalidInput = 5` if it was instantiated by another process, both
  checked before the module state; `NotOperational = 1` if the module is
  not operational; `AlgorithmRestricted = 6` if the active profile does
- not admit RSA-2048 OAEP; the DRBG's codes when it produces no output;
- or `InvalidInput = 5` if the modulus is rejected or `msg_len` exceeds
+ not admit RSA-2048 OAEP; the DRBG's codes when it produces no output
+ (`Busy = 32`, `EntropyUnavailable = 33`, `NotOperational = 1`); or
+ `InvalidInput = 5` if the modulus is rejected or `msg_len` exceeds
  190. The ciphertext is written only on success.
+
+ `e` is not checked: it must be odd and at least 65537. With `e = 1` the
+ output is the encoded message, which anyone can decode.
 
  # Safety
 
- `drbg` must be a live, instantiated DRBG handle. `n_ptr` must
- point to a 256-byte big-endian modulus. `label_ptr` must be valid
- for `label_len` bytes (use `NULL`/`0` for the empty label).
- `msg_ptr` must be valid for `msg_len` bytes; `msg_len` must be
- ≤ 190. `ct_out` must be a non-NULL writable pointer to ≥256 bytes.
+ `drbg` must be NULL or a live handle, not in use by another call. Each
+ other non-NULL pointer must be valid: `n_ptr` for reads of 256 bytes, the
+ big-endian modulus; `label_ptr` for reads of `label_len` bytes (use
+ `NULL`/`0` for the empty label); `msg_ptr` for reads of `msg_len` bytes;
+ and `ct_out` for writes of 256 bytes.
  */
 int oxi_rsa_2048_oaep_encrypt_sha256(OxiHmacDrbgSha256 *drbg,
                                      const uint8_t *n_ptr,
@@ -8215,20 +8275,21 @@ int oxi_rsa_2048_oaep_encrypt_sha256(OxiHmacDrbgSha256 *drbg,
  `label_len` exceeds `PTRDIFF_MAX`; `NotOperational = 1` outside the
  `Operational` state, including for a handle created before the module
  entered `Error`; or `AlgorithmRestricted = 6` if the active profile
- does not admit RSA-2048 OAEP. A ciphertext not below the modulus and all
- OAEP decode failures (bad `Y` byte, `lHash'` mismatch, malformed `PS`,
- missing `0x01` delimiter, wrong label) return `InvalidInput = 5`, whichever check failed. That their
- timing does not distinguish the checks is unproven: the timing test
- measures valid encodings only. Nothing is written to `out_ptr` or
+ does not admit RSA-2048 OAEP. A ciphertext not below the modulus, a
+ private-key operation whose result fails its check against the public
+ key, and all OAEP decode failures (bad `Y` byte, `lHash'` mismatch,
+ malformed `PS`, missing `0x01` delimiter, wrong label) return
+ `InvalidInput = 5`, whichever check failed. That their timing does not
+ distinguish the checks is unproven: the timing test measures valid
+ encodings only. Nothing is written to `out_ptr` or
  `out_actual_len` on a failure.
 
  # Safety
 
- `key` must be a live handle. `label_ptr` must be valid for
- `label_len` bytes. `ct_ptr` must point to exactly 256 bytes.
- `out_ptr` must be a non-NULL writable pointer to ≥`out_max_len`
- bytes; `out_max_len` must be ≥ 190. `out_actual_len` must be a
- non-NULL writable pointer to a `uintptr_t`.
+ `key` must be NULL or a live handle. Each other non-NULL pointer must be
+ valid: `label_ptr` for reads of `label_len` bytes, `ct_ptr` for reads of
+ 256 bytes, `out_ptr` for writes of `out_max_len` bytes, and
+ `out_actual_len` for the write of one `uintptr_t`.
  */
 int oxi_rsa_2048_oaep_decrypt_sha256(const OxiRsaPrivateKey2048 *key,
                                      const uint8_t *label_ptr,
@@ -8244,7 +8305,7 @@ int oxi_rsa_2048_oaep_decrypt_sha256(const OxiRsaPrivateKey2048 *key,
  Miller-Rabin test, on `drbg`, then running
  the IG 10.3.A pairwise consistency test on the CRT path before
  returning. `e` must be odd and in `[65537, 2^64)`; in practice, pass
- `65537` (F4).
+ `65537`.
 
  On success, writes a heap-allocated handle pointer through `out_key`
  and returns `OxiResult::Ok = 0`. The caller owns the handle and MUST
@@ -8257,8 +8318,10 @@ int oxi_rsa_2048_oaep_decrypt_sha256(const OxiRsaPrivateKey2048 *key,
  `NotOperational = 1` when the module is not operational;
  `AlgorithmRestricted = 6` when the active
  profile does not admit RSA-3072 key generation; `InvalidInput = 5`
- when `e` is even or below 65537 (unproven: no test passes such an `e`);
- the DRBG's codes when it produces no output; `InvalidInput = 5` when prime
+ when `e` is even or below 65537 (unproven: the tests of the refusal do
+ not check the code); the DRBG's codes when it produces no output
+ (`Busy = 32`, `EntropyUnavailable = 33`, `NotOperational = 1`);
+ `InvalidInput = 5` when prime
  sampling exceeds its retry budget; and
  `ConditionalTestFailed = 3` when the pairwise consistency test fails,
  after which the module is in its error state. On any failure
@@ -8266,10 +8329,9 @@ int oxi_rsa_2048_oaep_decrypt_sha256(const OxiRsaPrivateKey2048 *key,
 
  # Safety
 
- `drbg` must be a live, instantiated handle from
- [`oxi_hmac_drbg_sha256_new`] +
- [`oxi_hmac_drbg_sha256_instantiate_from_module`]. `out_key` must be a
- non-NULL writable pointer to a `*mut OxiRsaPrivateKey3072`.
+ `drbg` must be NULL or a live handle from [`oxi_hmac_drbg_sha256_new`],
+ not in use by another call. `out_key` must be NULL or valid for the
+ write of one `*mut OxiRsaPrivateKey3072`.
  */
 int oxi_rsa_3072_private_key_new_generate(OxiHmacDrbgSha256 *drbg,
                                           uint64_t e,
@@ -8301,8 +8363,8 @@ void oxi_rsa_3072_private_key_free(OxiRsaPrivateKey3072 *key);
 
  # Safety
 
- `key` must be a live handle. `modulus_out` must be a non-NULL
- writable pointer to ≥384 bytes.
+ `key` must be NULL or a live handle. `modulus_out` must be NULL or valid
+ for writes of 384 bytes.
  */
 int oxi_rsa_3072_modulus(const OxiRsaPrivateKey3072 *key, uint8_t *modulus_out);
 
@@ -8319,8 +8381,8 @@ int oxi_rsa_3072_modulus(const OxiRsaPrivateKey3072 *key, uint8_t *modulus_out);
 
  # Safety
 
- `key` must be a live handle. `e_out` must be a non-NULL writable
- pointer to a `uint64_t`.
+ `key` must be NULL or a live handle. `e_out` must be NULL or valid for
+ the write of one `uint64_t`.
  */
 int oxi_rsa_3072_public_exponent(const OxiRsaPrivateKey3072 *key, uint64_t *e_out);
 
@@ -8340,8 +8402,9 @@ int oxi_rsa_3072_public_exponent(const OxiRsaPrivateKey3072 *key, uint64_t *e_ou
 
  # Safety
 
- `key` must be a live handle. `msg_ptr` must be valid for `msg_len`
- bytes. `sig_out` must be a non-NULL writable pointer to ≥384 bytes.
+ `key` must be NULL or a live handle. A non-NULL `msg_ptr` must be valid
+ for reads of `msg_len` bytes, and a non-NULL `sig_out` for writes of 384
+ bytes.
  */
 int oxi_rsa_3072_sign_pkcs1_v15_sha256(const OxiRsaPrivateKey3072 *key,
                                        const uint8_t *msg_ptr,
@@ -8362,17 +8425,17 @@ int oxi_rsa_3072_sign_pkcs1_v15_sha256(const OxiRsaPrivateKey3072 *key,
  `NotOperational = 1` outside the `Operational` state, including for a
  handle created before the module entered `Error`;
  `AlgorithmRestricted = 6` if the active profile does not admit RSA-3072
- PSS signing; the DRBG's codes when it produces no output; or
- `InvalidInput = 5` if the signing primitive rejects the key. The
- signature is written only on success.
+ PSS signing; the DRBG's codes when it produces no output (`Busy = 32`,
+ `EntropyUnavailable = 33`, `NotOperational = 1`); or `InvalidInput = 5`
+ if the signing primitive rejects the key. The signature is written only
+ on success.
 
  # Safety
 
- `key` must be a live handle. `drbg` must be a live, instantiated DRBG
- handle; the caller MUST serialise concurrent calls on the same `drbg`
- pointer, because every call mutates the DRBG's state. `msg_ptr` must be
- valid for `msg_len` bytes. `sig_out` must be a non-NULL writable
- pointer to ≥384 bytes.
+ `key` and `drbg` must each be NULL or a live handle; the caller MUST
+ serialise concurrent calls on the same `drbg` pointer, because every call
+ mutates the DRBG's state. A non-NULL `msg_ptr` must be valid for reads of
+ `msg_len` bytes, and a non-NULL `sig_out` for writes of 384 bytes.
  */
 int oxi_rsa_3072_sign_pss_sha256(const OxiRsaPrivateKey3072 *key,
                                  OxiHmacDrbgSha256 *drbg,
@@ -8394,17 +8457,21 @@ int oxi_rsa_3072_sign_pss_sha256(const OxiRsaPrivateKey3072 *key,
  `InvalidInput = 5` if it was instantiated by another process, both
  checked before the module state; `NotOperational = 1` if the module is
  not operational; `AlgorithmRestricted = 6` if the active profile does
- not admit RSA-3072 OAEP; the DRBG's codes when it produces no output;
- or `InvalidInput = 5` if the modulus is rejected or `msg_len` exceeds
+ not admit RSA-3072 OAEP; the DRBG's codes when it produces no output
+ (`Busy = 32`, `EntropyUnavailable = 33`, `NotOperational = 1`); or
+ `InvalidInput = 5` if the modulus is rejected or `msg_len` exceeds
  318. The ciphertext is written only on success.
+
+ `e` is not checked: it must be odd and at least 65537. With `e = 1` the
+ output is the encoded message, which anyone can decode.
 
  # Safety
 
- `drbg` must be a live, instantiated DRBG handle. `n_ptr` must point to
- a 384-byte big-endian modulus. `label_ptr` must be valid for
- `label_len` bytes (use `NULL`/`0` for the empty label). `msg_ptr` must
- be valid for `msg_len` bytes; `msg_len` must be ≤ 318. `ct_out` must be
- a non-NULL writable pointer to ≥384 bytes.
+ `drbg` must be NULL or a live handle, not in use by another call. Each
+ other non-NULL pointer must be valid: `n_ptr` for reads of 384 bytes, the
+ big-endian modulus; `label_ptr` for reads of `label_len` bytes (use
+ `NULL`/`0` for the empty label); `msg_ptr` for reads of `msg_len` bytes;
+ and `ct_out` for writes of 384 bytes.
  */
 int oxi_rsa_3072_oaep_encrypt_sha256(OxiHmacDrbgSha256 *drbg,
                                      const uint8_t *n_ptr,
@@ -8431,20 +8498,21 @@ int oxi_rsa_3072_oaep_encrypt_sha256(OxiHmacDrbgSha256 *drbg,
  `label_len` exceeds `PTRDIFF_MAX`; `NotOperational = 1` outside the
  `Operational` state, including for a handle created before the module
  entered `Error`; or `AlgorithmRestricted = 6` if the active profile
- does not admit RSA-3072 OAEP. A ciphertext not below the modulus and all
- OAEP decode failures (bad `Y` byte, `lHash'` mismatch, malformed `PS`,
- missing `0x01` delimiter, wrong label) return `InvalidInput = 5`, whichever check failed. That their
- timing does not distinguish the checks is unproven: the timing test
- measures valid encodings only. Nothing is written to `out_ptr` or
+ does not admit RSA-3072 OAEP. A ciphertext not below the modulus, a
+ private-key operation whose result fails its check against the public
+ key, and all OAEP decode failures (bad `Y` byte, `lHash'` mismatch,
+ malformed `PS`, missing `0x01` delimiter, wrong label) return
+ `InvalidInput = 5`, whichever check failed. That their timing does not
+ distinguish the checks is unproven: the timing test measures valid
+ encodings only. Nothing is written to `out_ptr` or
  `out_actual_len` on a failure.
 
  # Safety
 
- `key` must be a live handle. `label_ptr` must be valid for
- `label_len` bytes. `ct_ptr` must point to exactly 384 bytes.
- `out_ptr` must be a non-NULL writable pointer to ≥`out_max_len`
- bytes; `out_max_len` must be ≥ 318. `out_actual_len` must be a
- non-NULL writable pointer to a `uintptr_t`.
+ `key` must be NULL or a live handle. Each other non-NULL pointer must be
+ valid: `label_ptr` for reads of `label_len` bytes, `ct_ptr` for reads of
+ 384 bytes, `out_ptr` for writes of `out_max_len` bytes, and
+ `out_actual_len` for the write of one `uintptr_t`.
  */
 int oxi_rsa_3072_oaep_decrypt_sha256(const OxiRsaPrivateKey3072 *key,
                                      const uint8_t *label_ptr,
@@ -8460,7 +8528,7 @@ int oxi_rsa_3072_oaep_decrypt_sha256(const OxiRsaPrivateKey3072 *key,
  Miller-Rabin test, on `drbg`, then running
  the IG 10.3.A pairwise consistency test on the CRT path before
  returning. `e` must be odd and in `[65537, 2^64)`; in practice, pass
- `65537` (F4).
+ `65537`.
 
  On success, writes a heap-allocated handle pointer through `out_key`
  and returns `OxiResult::Ok = 0`. The caller owns the handle and MUST
@@ -8473,8 +8541,10 @@ int oxi_rsa_3072_oaep_decrypt_sha256(const OxiRsaPrivateKey3072 *key,
  `NotOperational = 1` when the module is not operational;
  `AlgorithmRestricted = 6` when the active
  profile does not admit RSA-4096 key generation; `InvalidInput = 5`
- when `e` is even or below 65537 (unproven: no test passes such an `e`);
- the DRBG's codes when it produces no output; `InvalidInput = 5` when prime
+ when `e` is even or below 65537 (unproven: the tests of the refusal do
+ not check the code); the DRBG's codes when it produces no output
+ (`Busy = 32`, `EntropyUnavailable = 33`, `NotOperational = 1`);
+ `InvalidInput = 5` when prime
  sampling exceeds its retry budget; and
  `ConditionalTestFailed = 3` when the pairwise consistency test fails,
  after which the module is in its error state. On any failure
@@ -8482,10 +8552,9 @@ int oxi_rsa_3072_oaep_decrypt_sha256(const OxiRsaPrivateKey3072 *key,
 
  # Safety
 
- `drbg` must be a live, instantiated handle from
- [`oxi_hmac_drbg_sha256_new`] +
- [`oxi_hmac_drbg_sha256_instantiate_from_module`]. `out_key` must be a
- non-NULL writable pointer to a `*mut OxiRsaPrivateKey4096`.
+ `drbg` must be NULL or a live handle from [`oxi_hmac_drbg_sha256_new`],
+ not in use by another call. `out_key` must be NULL or valid for the
+ write of one `*mut OxiRsaPrivateKey4096`.
  */
 int oxi_rsa_4096_private_key_new_generate(OxiHmacDrbgSha256 *drbg,
                                           uint64_t e,
@@ -8517,8 +8586,8 @@ void oxi_rsa_4096_private_key_free(OxiRsaPrivateKey4096 *key);
 
  # Safety
 
- `key` must be a live handle. `modulus_out` must be a non-NULL
- writable pointer to ≥512 bytes.
+ `key` must be NULL or a live handle. `modulus_out` must be NULL or valid
+ for writes of 512 bytes.
  */
 int oxi_rsa_4096_modulus(const OxiRsaPrivateKey4096 *key, uint8_t *modulus_out);
 
@@ -8535,8 +8604,8 @@ int oxi_rsa_4096_modulus(const OxiRsaPrivateKey4096 *key, uint8_t *modulus_out);
 
  # Safety
 
- `key` must be a live handle. `e_out` must be a non-NULL writable
- pointer to a `uint64_t`.
+ `key` must be NULL or a live handle. `e_out` must be NULL or valid for
+ the write of one `uint64_t`.
  */
 int oxi_rsa_4096_public_exponent(const OxiRsaPrivateKey4096 *key, uint64_t *e_out);
 
@@ -8556,8 +8625,9 @@ int oxi_rsa_4096_public_exponent(const OxiRsaPrivateKey4096 *key, uint64_t *e_ou
 
  # Safety
 
- `key` must be a live handle. `msg_ptr` must be valid for `msg_len`
- bytes. `sig_out` must be a non-NULL writable pointer to ≥512 bytes.
+ `key` must be NULL or a live handle. A non-NULL `msg_ptr` must be valid
+ for reads of `msg_len` bytes, and a non-NULL `sig_out` for writes of 512
+ bytes.
  */
 int oxi_rsa_4096_sign_pkcs1_v15_sha256(const OxiRsaPrivateKey4096 *key,
                                        const uint8_t *msg_ptr,
@@ -8578,17 +8648,17 @@ int oxi_rsa_4096_sign_pkcs1_v15_sha256(const OxiRsaPrivateKey4096 *key,
  `NotOperational = 1` outside the `Operational` state, including for a
  handle created before the module entered `Error`;
  `AlgorithmRestricted = 6` if the active profile does not admit RSA-4096
- PSS signing; the DRBG's codes when it produces no output; or
- `InvalidInput = 5` if the signing primitive rejects the key. The
- signature is written only on success.
+ PSS signing; the DRBG's codes when it produces no output (`Busy = 32`,
+ `EntropyUnavailable = 33`, `NotOperational = 1`); or `InvalidInput = 5`
+ if the signing primitive rejects the key. The signature is written only
+ on success.
 
  # Safety
 
- `key` must be a live handle. `drbg` must be a live, instantiated DRBG
- handle; the caller MUST serialise concurrent calls on the same `drbg`
- pointer, because every call mutates the DRBG's state. `msg_ptr` must be
- valid for `msg_len` bytes. `sig_out` must be a non-NULL writable
- pointer to ≥512 bytes.
+ `key` and `drbg` must each be NULL or a live handle; the caller MUST
+ serialise concurrent calls on the same `drbg` pointer, because every call
+ mutates the DRBG's state. A non-NULL `msg_ptr` must be valid for reads of
+ `msg_len` bytes, and a non-NULL `sig_out` for writes of 512 bytes.
  */
 int oxi_rsa_4096_sign_pss_sha256(const OxiRsaPrivateKey4096 *key,
                                  OxiHmacDrbgSha256 *drbg,
@@ -8610,17 +8680,21 @@ int oxi_rsa_4096_sign_pss_sha256(const OxiRsaPrivateKey4096 *key,
  `InvalidInput = 5` if it was instantiated by another process, both
  checked before the module state; `NotOperational = 1` if the module is
  not operational; `AlgorithmRestricted = 6` if the active profile does
- not admit RSA-4096 OAEP; the DRBG's codes when it produces no output;
- or `InvalidInput = 5` if the modulus is rejected or `msg_len` exceeds
+ not admit RSA-4096 OAEP; the DRBG's codes when it produces no output
+ (`Busy = 32`, `EntropyUnavailable = 33`, `NotOperational = 1`); or
+ `InvalidInput = 5` if the modulus is rejected or `msg_len` exceeds
  446. The ciphertext is written only on success.
+
+ `e` is not checked: it must be odd and at least 65537. With `e = 1` the
+ output is the encoded message, which anyone can decode.
 
  # Safety
 
- `drbg` must be a live, instantiated DRBG handle. `n_ptr` must point to
- a 512-byte big-endian modulus. `label_ptr` must be valid for
- `label_len` bytes (use `NULL`/`0` for the empty label). `msg_ptr` must
- be valid for `msg_len` bytes; `msg_len` must be ≤ 446. `ct_out` must be
- a non-NULL writable pointer to ≥512 bytes.
+ `drbg` must be NULL or a live handle, not in use by another call. Each
+ other non-NULL pointer must be valid: `n_ptr` for reads of 512 bytes, the
+ big-endian modulus; `label_ptr` for reads of `label_len` bytes (use
+ `NULL`/`0` for the empty label); `msg_ptr` for reads of `msg_len` bytes;
+ and `ct_out` for writes of 512 bytes.
  */
 int oxi_rsa_4096_oaep_encrypt_sha256(OxiHmacDrbgSha256 *drbg,
                                      const uint8_t *n_ptr,
@@ -8647,20 +8721,21 @@ int oxi_rsa_4096_oaep_encrypt_sha256(OxiHmacDrbgSha256 *drbg,
  `label_len` exceeds `PTRDIFF_MAX`; `NotOperational = 1` outside the
  `Operational` state, including for a handle created before the module
  entered `Error`; or `AlgorithmRestricted = 6` if the active profile
- does not admit RSA-4096 OAEP. A ciphertext not below the modulus and all
- OAEP decode failures (bad `Y` byte, `lHash'` mismatch, malformed `PS`,
- missing `0x01` delimiter, wrong label) return `InvalidInput = 5`, whichever check failed. That their
- timing does not distinguish the checks is unproven: the timing test
- measures valid encodings only. Nothing is written to `out_ptr` or
+ does not admit RSA-4096 OAEP. A ciphertext not below the modulus, a
+ private-key operation whose result fails its check against the public
+ key, and all OAEP decode failures (bad `Y` byte, `lHash'` mismatch,
+ malformed `PS`, missing `0x01` delimiter, wrong label) return
+ `InvalidInput = 5`, whichever check failed. That their timing does not
+ distinguish the checks is unproven: the timing test measures valid
+ encodings only. Nothing is written to `out_ptr` or
  `out_actual_len` on a failure.
 
  # Safety
 
- `key` must be a live handle. `label_ptr` must be valid for
- `label_len` bytes. `ct_ptr` must point to exactly 512 bytes.
- `out_ptr` must be a non-NULL writable pointer to ≥`out_max_len`
- bytes; `out_max_len` must be ≥ 446. `out_actual_len` must be a
- non-NULL writable pointer to a `uintptr_t`.
+ `key` must be NULL or a live handle. Each other non-NULL pointer must be
+ valid: `label_ptr` for reads of `label_len` bytes, `ct_ptr` for reads of
+ 512 bytes, `out_ptr` for writes of `out_max_len` bytes, and
+ `out_actual_len` for the write of one `uintptr_t`.
  */
 int oxi_rsa_4096_oaep_decrypt_sha256(const OxiRsaPrivateKey4096 *key,
                                      const uint8_t *label_ptr,
@@ -10001,7 +10076,7 @@ void oxi_aes_tls12_key_free(OxiAesTls12Key *k);
 
  # Safety
 
- `out_handle` must be a valid pointer to a writable
+ `out_handle` must be NULL or a valid pointer to a writable
  `*mut OxiHmacDrbgSha256`.
  */
 int oxi_hmac_drbg_sha256_new(OxiHmacDrbgSha256 **out_handle);
@@ -10135,9 +10210,8 @@ int oxi_hmac_drbg_sha256_reseed_from_module(OxiHmacDrbgSha256 *handle,
 
  `handle` must be NULL or a live handle from
  [`oxi_hmac_drbg_sha256_new`], not in use by another call.
- `out` must point to ≥ `out_len` writable bytes (or `out_len == 0`).
- `additional_input` must point to ≥ `additional_input_len`
- readable bytes when `additional_input_len > 0`.
+ A non-NULL `out` must be valid for writes of `out_len` bytes, and a
+ non-NULL `additional_input` for reads of `additional_input_len` bytes.
  */
 int oxi_hmac_drbg_sha256_generate(OxiHmacDrbgSha256 *handle,
                                   const uint8_t *additional_input,
@@ -10155,7 +10229,7 @@ int oxi_hmac_drbg_sha256_generate(OxiHmacDrbgSha256 *handle,
 
  # Safety
 
- `out_handle` must be a valid pointer to a writable
+ `out_handle` must be NULL or a valid pointer to a writable
  `*mut OxiHmacDrbgSha384`.
  */
 int oxi_hmac_drbg_sha384_new(OxiHmacDrbgSha384 **out_handle);
@@ -10224,9 +10298,8 @@ int oxi_hmac_drbg_sha384_reseed_from_module(OxiHmacDrbgSha384 *handle,
 
  `handle` must be NULL or a live handle from
  [`oxi_hmac_drbg_sha384_new`], not in use by another call.
- `out` must point to ≥ `out_len` writable bytes.
- `additional_input` must point to ≥ `additional_input_len`
- readable bytes when `additional_input_len > 0`.
+ A non-NULL `out` must be valid for writes of `out_len` bytes, and a
+ non-NULL `additional_input` for reads of `additional_input_len` bytes.
  */
 int oxi_hmac_drbg_sha384_generate(OxiHmacDrbgSha384 *handle,
                                   const uint8_t *additional_input,
@@ -10244,7 +10317,7 @@ int oxi_hmac_drbg_sha384_generate(OxiHmacDrbgSha384 *handle,
 
  # Safety
 
- `out_handle` must be a valid pointer to a writable
+ `out_handle` must be NULL or a valid pointer to a writable
  `*mut OxiHmacDrbgSha512`.
  */
 int oxi_hmac_drbg_sha512_new(OxiHmacDrbgSha512 **out_handle);
@@ -10311,9 +10384,8 @@ int oxi_hmac_drbg_sha512_reseed_from_module(OxiHmacDrbgSha512 *handle,
 
  `handle` must be NULL or a live handle from
  [`oxi_hmac_drbg_sha512_new`], not in use by another call.
- `out` must point to ≥ `out_len` writable bytes.
- `additional_input` must point to ≥ `additional_input_len`
- readable bytes when `additional_input_len > 0`.
+ A non-NULL `out` must be valid for writes of `out_len` bytes, and a
+ non-NULL `additional_input` for reads of `additional_input_len` bytes.
  */
 int oxi_hmac_drbg_sha512_generate(OxiHmacDrbgSha512 *handle,
                                   const uint8_t *additional_input,
@@ -10331,7 +10403,7 @@ int oxi_hmac_drbg_sha512_generate(OxiHmacDrbgSha512 *handle,
 
  # Safety
 
- `out_handle` must be a valid pointer to a writable
+ `out_handle` must be NULL or a valid pointer to a writable
  `*mut OxiHashDrbgSha256`.
  */
 int oxi_hash_drbg_sha256_new(OxiHashDrbgSha256 **out_handle);
@@ -10396,9 +10468,8 @@ int oxi_hash_drbg_sha256_reseed_from_module(OxiHashDrbgSha256 *handle,
 
  `handle` must be NULL or a live handle from
  [`oxi_hash_drbg_sha256_new`], not in use by another call.
- `out` must point to ≥ `out_len` writable bytes.
- `additional_input` must point to ≥ `additional_input_len`
- readable bytes when `additional_input_len > 0`.
+ A non-NULL `out` must be valid for writes of `out_len` bytes, and a
+ non-NULL `additional_input` for reads of `additional_input_len` bytes.
  */
 int oxi_hash_drbg_sha256_generate(OxiHashDrbgSha256 *handle,
                                   const uint8_t *additional_input,
@@ -10411,11 +10482,12 @@ int oxi_hash_drbg_sha256_generate(OxiHashDrbgSha256 *handle,
  `OxiDrbg` handle for the same DRBG. This function is removed at ABI 5,
  the next ABI number.
 
- Allocate a new, uninstantiated Hash_DRBG-SHA-384 handle.
+ Allocate a new, uninstantiated Hash_DRBG-SHA-384 handle. See
+ [`oxi_hmac_drbg_sha256_new`] for the full contract.
 
  # Safety
 
- `out_handle` must be a valid pointer to a writable
+ `out_handle` must be NULL or a valid pointer to a writable
  `*mut OxiHashDrbgSha384`.
  */
 int oxi_hash_drbg_sha384_new(OxiHashDrbgSha384 **out_handle);
@@ -10478,9 +10550,8 @@ int oxi_hash_drbg_sha384_reseed_from_module(OxiHashDrbgSha384 *handle,
 
  `handle` must be NULL or a live handle from
  [`oxi_hash_drbg_sha384_new`], not in use by another call.
- `out` must point to ≥ `out_len` writable bytes.
- `additional_input` must point to ≥ `additional_input_len`
- readable bytes when `additional_input_len > 0`.
+ A non-NULL `out` must be valid for writes of `out_len` bytes, and a
+ non-NULL `additional_input` for reads of `additional_input_len` bytes.
  */
 int oxi_hash_drbg_sha384_generate(OxiHashDrbgSha384 *handle,
                                   const uint8_t *additional_input,
@@ -10493,11 +10564,12 @@ int oxi_hash_drbg_sha384_generate(OxiHashDrbgSha384 *handle,
  `OxiDrbg` handle for the same DRBG. This function is removed at ABI 5,
  the next ABI number.
 
- Allocate a new, uninstantiated Hash_DRBG-SHA-512 handle.
+ Allocate a new, uninstantiated Hash_DRBG-SHA-512 handle. See
+ [`oxi_hmac_drbg_sha256_new`] for the full contract.
 
  # Safety
 
- `out_handle` must be a valid pointer to a writable
+ `out_handle` must be NULL or a valid pointer to a writable
  `*mut OxiHashDrbgSha512`.
  */
 int oxi_hash_drbg_sha512_new(OxiHashDrbgSha512 **out_handle);
@@ -10560,9 +10632,8 @@ int oxi_hash_drbg_sha512_reseed_from_module(OxiHashDrbgSha512 *handle,
 
  `handle` must be NULL or a live handle from
  [`oxi_hash_drbg_sha512_new`], not in use by another call.
- `out` must point to ≥ `out_len` writable bytes.
- `additional_input` must point to ≥ `additional_input_len`
- readable bytes when `additional_input_len > 0`.
+ A non-NULL `out` must be valid for writes of `out_len` bytes, and a
+ non-NULL `additional_input` for reads of `additional_input_len` bytes.
  */
 int oxi_hash_drbg_sha512_generate(OxiHashDrbgSha512 *handle,
                                   const uint8_t *additional_input,
@@ -10578,11 +10649,12 @@ int oxi_hash_drbg_sha512_generate(OxiHashDrbgSha512 *handle,
  Allocate a new, uninstantiated CTR_DRBG-AES-128 handle. Caller
  must subsequently call
  [`oxi_ctr_drbg_aes128_instantiate_from_module`] before generate /
- reseed becomes operational.
+ reseed becomes operational. See [`oxi_hmac_drbg_sha256_new`] for the
+ full contract.
 
  # Safety
 
- `out_handle` must be a valid pointer to a writable
+ `out_handle` must be NULL or a valid pointer to a writable
  `*mut OxiCtrDrbgAes128`.
  */
 int oxi_ctr_drbg_aes128_new(OxiCtrDrbgAes128 **out_handle);
@@ -10656,10 +10728,9 @@ int oxi_ctr_drbg_aes128_reseed_from_module(OxiCtrDrbgAes128 *handle,
  # Safety
 
  `handle` must be NULL or a live handle from
- [`oxi_ctr_drbg_aes128_new`], not in use by another call. `out` must
- point to ≥ `out_len` writable bytes. `additional_input` must point
- to ≥ `additional_input_len` readable bytes when
- `additional_input_len > 0`.
+ [`oxi_ctr_drbg_aes128_new`], not in use by another call. A
+ non-NULL `out` must be valid for writes of `out_len` bytes, and a
+ non-NULL `additional_input` for reads of `additional_input_len` bytes.
  */
 int oxi_ctr_drbg_aes128_generate_df(OxiCtrDrbgAes128 *handle,
                                     const uint8_t *additional_input,
@@ -10677,7 +10748,7 @@ int oxi_ctr_drbg_aes128_generate_df(OxiCtrDrbgAes128 *handle,
 
  # Safety
 
- `out_handle` must be a valid pointer to a writable
+ `out_handle` must be NULL or a valid pointer to a writable
  `*mut OxiCtrDrbgAes192`.
  */
 int oxi_ctr_drbg_aes192_new(OxiCtrDrbgAes192 **out_handle);
@@ -10741,10 +10812,9 @@ int oxi_ctr_drbg_aes192_reseed_from_module(OxiCtrDrbgAes192 *handle,
  # Safety
 
  `handle` must be NULL or a live handle from
- [`oxi_ctr_drbg_aes192_new`], not in use by another call. `out` must
- point to ≥ `out_len` writable bytes. `additional_input` must point
- to ≥ `additional_input_len` readable bytes when
- `additional_input_len > 0`.
+ [`oxi_ctr_drbg_aes192_new`], not in use by another call. A
+ non-NULL `out` must be valid for writes of `out_len` bytes, and a
+ non-NULL `additional_input` for reads of `additional_input_len` bytes.
  */
 int oxi_ctr_drbg_aes192_generate_df(OxiCtrDrbgAes192 *handle,
                                     const uint8_t *additional_input,
@@ -10757,11 +10827,12 @@ int oxi_ctr_drbg_aes192_generate_df(OxiCtrDrbgAes192 *handle,
  `OxiDrbg` handle for the same DRBG. This function is removed at ABI 5,
  the next ABI number.
 
- Allocate a new, uninstantiated CTR_DRBG-AES-256 handle.
+ Allocate a new, uninstantiated CTR_DRBG-AES-256 handle. See
+ [`oxi_hmac_drbg_sha256_new`] for the full contract.
 
  # Safety
 
- `out_handle` must be a valid pointer to a writable
+ `out_handle` must be NULL or a valid pointer to a writable
  `*mut OxiCtrDrbgAes256`.
  */
 int oxi_ctr_drbg_aes256_new(OxiCtrDrbgAes256 **out_handle);
@@ -10825,10 +10896,9 @@ int oxi_ctr_drbg_aes256_reseed_from_module(OxiCtrDrbgAes256 *handle,
  # Safety
 
  `handle` must be NULL or a live handle from
- [`oxi_ctr_drbg_aes256_new`], not in use by another call. `out` must
- point to ≥ `out_len` writable bytes. `additional_input` must point
- to ≥ `additional_input_len` readable bytes when
- `additional_input_len > 0`.
+ [`oxi_ctr_drbg_aes256_new`], not in use by another call. A
+ non-NULL `out` must be valid for writes of `out_len` bytes, and a
+ non-NULL `additional_input` for reads of `additional_input_len` bytes.
  */
 int oxi_ctr_drbg_aes256_generate_df(OxiCtrDrbgAes256 *handle,
                                     const uint8_t *additional_input,
@@ -12305,8 +12375,8 @@ int oxi_hash_update(OxiHash *h, const uint8_t *data_ptr, uintptr_t data_len);
 int oxi_hash_finalize(OxiHash *h, uint8_t *out, uintptr_t out_cap);
 
 /*
- Free a hash handle. NULL is a no-op, and an HMAC, SHAKE or AES key handle
- is not freed and stays live. No other type is checked for.
+ Free a hash handle. NULL is a no-op, and an HMAC, SHAKE, AES key or ECDH
+ key handle is not freed and stays live. No other type is checked for.
 
  Works in every module state. The hash state is zeroized, then every byte
  of the handle, before its memory is released. Freeing a handle another
@@ -12694,8 +12764,8 @@ int oxi_hmac_finalize(OxiHmac *h, uint8_t *mac_out, uintptr_t mac_cap);
 int oxi_hmac_verify(OxiHmac *h, const uint8_t *mac, uintptr_t mac_len);
 
 /*
- Free an HMAC handle. NULL is a no-op, and a hash, SHAKE or AES key handle
- is not freed and stays live. No other type is checked for.
+ Free an HMAC handle. NULL is a no-op, and a hash, SHAKE, AES key or ECDH
+ key handle is not freed and stays live. No other type is checked for.
 
  Works in every module state. The keyed state is zeroized, then every byte
  of the handle, before its memory is released. Freeing a handle another
@@ -12840,8 +12910,8 @@ int oxi_shake_update(OxiShake *h, const uint8_t *data_ptr, uintptr_t data_len);
 int oxi_shake_squeeze(OxiShake *h, uint8_t *out, uintptr_t out_len);
 
 /*
- Free a SHAKE handle. NULL is a no-op, and a hash, HMAC or AES key handle
- is not freed and stays live. No other type is checked for.
+ Free a SHAKE handle. NULL is a no-op, and a hash, HMAC, AES key or ECDH
+ key handle is not freed and stays live. No other type is checked for.
 
  Works in every module state. The sponge state is zeroized, then every
  byte of the handle, before its memory is released. Freeing a handle
@@ -12974,6 +13044,8 @@ int oxi_ctr_drbg_aes256_new_rbg(OxiDrbg **out);
  state from the parent and returns `Uninstantiated = 8` until it is
  instantiated.
 
+ The checks every function makes first are listed at [`OxiDrbg`].
+
  # Safety
 
  `h` must be NULL or a live handle from a `_new_rbg` function. A non-NULL
@@ -12988,7 +13060,8 @@ int oxi_drbg_instantiate(OxiDrbg *h, const uint8_t *perso, uintptr_t perso_len);
  `additional` may be NULL when `additional_len` is 0. Additional input
  longer than the DRBG accepts returns `InvalidInput = 5` before any draw.
  A failed draw returns `Busy = 32` (retry after a pause) or
- `EntropyUnavailable = 33`.
+ `EntropyUnavailable = 33`. The checks every function makes first are
+ listed at [`OxiDrbg`].
 
  # Safety
 
@@ -13008,12 +13081,13 @@ int oxi_drbg_reseed(OxiDrbg *h, const uint8_t *additional, uintptr_t additional_
  interval, reseeds itself from the seed path first, and a failed draw
  then returns `Busy = 32` or `EntropyUnavailable = 33`.
  `out` is written only on success, and must not overlap `additional`.
+ The checks every function makes first are listed at [`OxiDrbg`].
 
  # Safety
 
  `h` must be NULL or a live handle from a `_new_rbg` function. `out` must
- be valid for writes of `out_len` bytes. A non-NULL `additional` must be
- valid for reads of `additional_len` bytes.
+ be NULL or valid for writes of `out_len` bytes. A non-NULL `additional`
+ must be valid for reads of `additional_len` bytes.
  */
 int oxi_drbg_generate(OxiDrbg *h,
                       const uint8_t *additional,
@@ -13025,6 +13099,7 @@ int oxi_drbg_generate(OxiDrbg *h,
  Write the security strength, in bits, of the handle's DRBG to `*out`.
 
  Returns `Uninstantiated = 8` for a handle with no current instantiation.
+ The checks every function makes first are listed at [`OxiDrbg`].
 
  # Safety
 

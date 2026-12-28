@@ -7,7 +7,7 @@
 //! process, on several threads, so a test that needs the module
 //! uninitialised or under a profile other than `Unrestricted`, that takes it
 //! out of the operational state, or that sets or reads process-wide test
-//! state starts with [`in_own_process`].
+//! state starts with [`in_own_process`] or [`case_in_own_process`].
 
 #![allow(clippy::panic)]
 

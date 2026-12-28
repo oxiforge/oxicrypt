@@ -819,10 +819,6 @@ fn generate_keygen_p384(
     Ok(())
 }
 
-// DRBG bootstrap moved to `super::os_entropy` once a second consumer
-// (KAS-ECC-SSC live AFT) appeared. See that module for the rationale
-// on `/dev/urandom` and the SP 800-90A §10.1 entropy/nonce split.
-
 // ── Crypto helpers ──────────────────────────────────────────────────
 
 /// Build the 65-byte uncompressed SEC1 public key (0x04 || qx || qy)
@@ -837,7 +833,7 @@ fn ecdsa_p256_verify(
     r: &[u8],
     s: &[u8],
 ) -> Result<bool, DispatchError> {
-    // qx and qy must each be exactly 32 bytes for P-256.
+    // qx, qy, r and s must each be exactly 32 bytes for P-256.
     if qx.len() != 32 || qy.len() != 32 || r.len() != 32 || s.len() != 32 {
         return Ok(false);
     }

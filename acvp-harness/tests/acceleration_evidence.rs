@@ -135,7 +135,7 @@ fn every_accelerated_implementation_has_a_counter() {
 /// The binary refuses another value of the flag with the usage error, and
 /// `--lama` answers before the flag is read. A signed binary starts the module
 /// under the setting it is given and says so. An unsigned one does not start,
-/// so of that one only the refusals are checked here:
+/// so of that one only the refusals and `--lama` are checked here:
 /// `acceleration_flag_gives_the_setting_of_the_module` in `main.rs` shows that
 /// the setting reaches the module.
 #[test]
@@ -242,9 +242,34 @@ fn as_sent_by_the_server(set: &mut JsonValue) {
     }
 }
 
-/// Every vendored ACVP vector set, and one for each registered algorithm that
-/// has none. The answers in these are not compared here, so a signature of
-/// zeros will do.
+/// Makes `set`, a vendored set of a key agreement, one of the test type VAL,
+/// in which the server gives the module's private key.
+fn as_validation(set: &mut JsonValue) {
+    for group in items(set, "testGroups") {
+        *field(group, "testType") = JsonValue::String("VAL".to_string());
+        for case in items(group, "tests") {
+            let JsonValue::Object(fields) = case else {
+                panic!("not an object");
+            };
+            for (name, _) in fields {
+                *name = match name.as_str() {
+                    "d" | "x" => "ephemeralPrivateIut",
+                    "peerPublicKeyX" => "ephemeralPublicServerX",
+                    "peerPublicKeyY" => "ephemeralPublicServerY",
+                    "y" => "ephemeralPublicServer",
+                    other => other,
+                }
+                .to_string();
+            }
+        }
+    }
+}
+
+/// Every vendored ACVP vector set, those of LMS a second time under the
+/// revision `SP800-208`, one of the test type VAL for each vendored set of a
+/// key agreement, and sets for the registered algorithms that have none: one
+/// each, and for SLH-DSA sigVer one for each parameter set. The answers in
+/// these are not compared here, so a signature of zeros will do.
 fn prompts() -> Vec<JsonValue> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../vendor/nist/acvp-server/gen-val/json-files");
@@ -260,7 +285,14 @@ fn prompts() -> Vec<JsonValue> {
         .map(|path| json::parse(&std::fs::read_to_string(path).unwrap()).unwrap())
         .filter(|set| set.get("testGroups").is_some())
         .collect();
+    let mut validation: Vec<JsonValue> = out
+        .iter()
+        .filter(|set| matches!(text(set, "algorithm"), Some("KAS-ECC-SSC" | "KAS-FFC-SSC")))
+        .cloned()
+        .collect();
+    validation.iter_mut().for_each(as_validation);
     out.iter_mut().for_each(as_sent_by_the_server);
+    out.append(&mut validation);
 
     let mut lms: Vec<JsonValue> = out
         .iter()
@@ -605,8 +637,9 @@ fn reached_operations_are_those_measured() {
                 );
                 for group in single_groups(&set) {
                     let (response, run) = recorded(|| dispatch::process(&group, &registry));
-                    // Some vendored HMAC, PBKDF and LMS groups are outside what the
-                    // module registers. An algorithm with no other group fails
+                    // Some vendored HMAC and PBKDF groups are outside what the
+                    // module registers, and one LMS group has a test type its
+                    // handler refuses. An algorithm with no other group fails
                     // below.
                     if response.is_err() {
                         continue;

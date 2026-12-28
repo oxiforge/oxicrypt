@@ -192,8 +192,7 @@ fn decode_field_3072(tc: &JsonValue, field: &'static str) -> Result<[u8; 384], D
     Ok(out)
 }
 
-/// Equal-length constant-time byte-slice equality. A length mismatch
-/// is reported as `false` without entering the byte loop.
+/// Whether two byte slices are equal; `false` when their lengths differ.
 fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;

@@ -1199,7 +1199,7 @@ fn der_cases() {
     }
 }
 
-/// The length of an element is one byte below 80. No signature reaches a
+/// The length of an element is one byte below 0x80. No signature reaches a
 /// content of 128 bytes, so this calls the reader of one element.
 #[test]
 fn der_element_reads_no_long_form() {
@@ -1252,7 +1252,7 @@ fn der_accepts_one_encoding_of_a_signature() {
 
 /// Every input of up to 5 of these bytes, and every 6 of them as the content
 /// of a sequence. The only signatures among them are `02 01 r 02 01 s` with
-/// both values under 80.
+/// both values under 0x80.
 #[test]
 #[allow(clippy::integer_division)]
 fn der_short_inputs() {

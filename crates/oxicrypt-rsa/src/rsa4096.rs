@@ -9,7 +9,7 @@
 //! | Service | Spec | Entry point |
 //! |---------|------|-------------|
 //! | RSASSA-PKCS1-v1_5 sign, SHA-256   | FIPS 186-5 §5.4 / RFC 8017 §8.2 | [`RsaPrivateKey4096::sign_pkcs1_v15_sha256`] |
-//! | RSASSA-PSS sign, SHA-256, MGF1    | FIPS 186-5 §5.4 / RFC 8017 §8.1 | [`RsaPrivateKey4096::sign_pss_sha256_with_salt`] |
+//! | RSASSA-PSS sign, SHA-256, MGF1    | FIPS 186-5 §5.4 / RFC 8017 §8.1 | [`RsaPrivateKey4096::sign_pss_sha256_with_salt`] and [`RsaPrivateKey4096::sign_pss_sha256`] |
 //! | RSA key generation (4096-bit)     | FIPS 186-5 §A.1.3 / §B.3.1      | [`RsaPrivateKey4096::generate`] |
 //! | RSAES-OAEP encrypt, SHA-256       | SP 800-56Br2 / RFC 8017 §7.1    | [`oaep_encrypt`] |
 //! | RSAES-OAEP decrypt, SHA-256       | SP 800-56Br2 / RFC 8017 §7.1    | [`RsaPrivateKey4096::decrypt_oaep_sha256`] |
@@ -20,12 +20,12 @@
 //!
 //! # OAEP parameters
 //!
-//! `k = 512`, `hLen = 32`, `DB_LEN = 479`, `MAX_MSG_LEN = 446`.
+//! `k = 512`, `hLen = 32`, `DB_LEN = 479`, `OAEP_MAX_MSG_LEN = 446`.
 //!
 //! # Side-channel posture
 //!
 //! Identical to RSA-2048 / RSA-3072 — `pow_secret` uses the
-//! constant-time 4-bit windowed Montgomery ladder at half-width
+//! fixed-schedule 4-bit windowed Montgomery ladder at half-width
 //! (`MontCtx2048`) and full-width (`MontCtx4096`). Constant time at
 //! full width is unproven: no timing probe covers `MontCtx4096`.
 

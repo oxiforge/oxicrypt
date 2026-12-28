@@ -129,7 +129,7 @@
 //!   return.
 //! - **Shared secret `Z`** — CSP. Held by [`SharedSecretP256`] or
 //!   [`SharedSecretP384`], which the caller owns, and wiped on drop.
-//! - **Public key `Q`** — public.
+//! - **Public key `Q`** — public security parameter (PSP).
 //!
 //! # Side-channel posture
 //!

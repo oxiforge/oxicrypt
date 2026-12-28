@@ -330,8 +330,8 @@ fn verify_refuses_small_e() {
     }
 }
 
-/// The signature is 0, which is below every modulus. The first byte is odd
-/// where the last is even, and the other way round.
+/// The signature is 0, which is below every modulus. The last byte alone
+/// decides, whether the first is odd or even.
 #[test]
 fn verify_refuses_even_modulus() {
     start_module();
@@ -584,8 +584,8 @@ fn verify_gate_precedes_the_inputs() {
     if case_in_own_process(test, &once).is_none() {
         return;
     }
-    // Every input that the public-key, range or length check refuses, one
-    // that fails to verify, and one that is all of them.
+    // Inputs that the public-key, range or length check refuses, one that
+    // fails to verify, and one with every fault in the list.
     let every_input = |scheme, len: usize, hash, expected: Answer| {
         let (good, ones) = (ends(&[0x55].repeat(len), 0xc0, 1), [0xff].repeat(len));
         let even = ends(&good, 0xc0, 2);

@@ -145,9 +145,10 @@
 //! [`KATS`] holds two power-up known-answer tests, both over HMAC-SHA-256:
 //! [`self_test`] derives the extended master secret and a 64-byte key block
 //! and compares both with group 1, case 1 of the NIST ACVP sample vectors
-//! for `TLS-v1.2 / KDF / RFC7627`; [`tls13_self_test`] runs
-//! HKDF-Expand-Label and Derive-Secret on the RFC 8448 §3 client handshake
-//! traffic secret. That each makes its comparison, rather than returning
+//! for `TLS-v1.2 / KDF / RFC7627`; [`tls13_self_test`] derives
+//! the RFC 8448 §3 client handshake traffic secret with HKDF-Expand-Label
+//! and again with Derive-Secret, and compares both with the published
+//! value. That each makes its comparison, rather than returning
 //! `Ok(())`, is unproven: the tests check that both pass and that the TLS
 //! 1.2 comparison fails on a flipped bit, not that a self-test calls it.
 #![no_std]
@@ -489,6 +490,11 @@ fn tls12_extended_master_secret_checked<P: Tls12Prf<L>, const L: usize>(
 /// own hash (RFC 7627 §3), so it is `L` bytes. The caller owns the 48-byte
 /// master secret in `master_secret_out` and zeroizes it when the session
 /// no longer needs it.
+///
+/// After a finite-field Diffie-Hellman agreement, `pre_master_secret` is the
+/// shared secret without its leading zero bytes, which the caller strips
+/// (RFC 5246 §8.1.2). After ECDH it is the whole shared secret (RFC 8422
+/// §5.10).
 ///
 /// Gated on `P::SERVICE`: `TLS 1.2 KDF (HMAC-SHA-256)`,
 /// `TLS 1.2 KDF (HMAC-SHA-384)` or `TLS 1.2 KDF (HMAC-SHA-512)`.
@@ -1375,7 +1381,7 @@ mod tests {
 
     /// Each of the four TLS 1.3 functions over `P` refuses an empty label, a
     /// 250-byte label, a 256-byte context, a secret of `L` − 1 bytes, an
-    /// empty `out` and an `out` of 255 × `L` + 1 bytes, each by its own row,
+    /// empty `out` and an `out` of 255 × `L` + 1 bytes, each with its row's error,
     /// leaving `out` as passed. Returns the number of calls checked.
     fn refusals_leave_out_untouched<P: Tls13Prf<L>, const L: usize>() -> usize {
         let invalid = KdfError::Module(Error::InvalidInput);

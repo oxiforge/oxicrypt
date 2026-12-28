@@ -1,5 +1,7 @@
 //! What the C header documents of the RSA verification functions, against the
-//! codes and the order that the unit tests of `oxicrypt-ffi` hold them to.
+//! codes and the order that the unit tests of `oxicrypt-ffi` hold them to, and
+//! the verification example of the usage guide, against the copy of it that a
+//! documentation test compiles.
 
 use super::hash_sources::{changed, collapsed};
 use super::{FFI_HEADER, header_contract, read_source, returns_bullets};
@@ -246,5 +248,66 @@ fn rsa_verify_header_contracts() {
             header_faults(&renamed),
             [format!("{name}: no one declaration with a comment")]
         );
+    }
+}
+
+// ----- the example of the usage guide -----
+
+/// The crate documentation in `src` as Markdown, less the lines that rustdoc
+/// compiles in an example and does not show.
+fn shown_crate_doc(src: &str) -> String {
+    src.lines()
+        .filter_map(|line| line.strip_prefix("//!"))
+        .map(|line| line.strip_prefix(' ').unwrap_or(line))
+        .filter(|line| *line != "#" && !line.starts_with("# "))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The Rust blocks of `text` that verify a signature with `oxicrypt-rsa`. A
+/// fence with an attribute, such as `ignore`, starts no block.
+fn verification_examples(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        if line == "```rust" {
+            let block: Vec<&str> = lines.by_ref().take_while(|l| *l != "```").collect();
+            found.push(block.join("\n"));
+        }
+    }
+    found.retain(|block| block.contains("match pkcs1_v15_verify_2048("));
+    found
+}
+
+/// Whether `guide` has one verification example, and the crate documentation
+/// in `src` shows the same lines in one example that rustdoc compiles.
+fn guide_example_is_compiled(guide: &str, src: &str) -> bool {
+    let shown = verification_examples(guide);
+    shown.len() == 1 && shown == verification_examples(&shown_crate_doc(src))
+}
+
+/// The verification example of `docs/usage.md` is, line for line, the one
+/// that `cargo test --doc -p oxicrypt-rsa` compiles.
+#[test]
+fn usage_guide_verification_example_is_the_compiled_one() {
+    let guide = read_source("docs/usage.md");
+    let src = read_source("crates/oxicrypt-rsa/src/lib.rs");
+    assert!(guide_example_is_compiled(&guide, &src));
+
+    let call = "match pkcs1_v15_verify_2048(RsaHash::Sha256";
+    let other = "match pkcs1_v15_verify_2048(RsaHash::Sha384";
+    for edited in [
+        changed(&guide, call, other),
+        changed(&guide, call, "match other(RsaHash::Sha256"),
+    ] {
+        assert!(!guide_example_is_compiled(&edited, &src));
+    }
+    for (from, to) in [
+        (call, other),
+        ("//! # Ok(())\n", "//! Ok(())\n"),
+        ("//! ```rust\n", "//! ```rust,ignore\n"),
+    ] {
+        let edited = changed(&src, from, to);
+        assert!(!guide_example_is_compiled(&guide, &edited), "{from}");
     }
 }

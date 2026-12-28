@@ -7,8 +7,8 @@
 //! ```
 //!
 //! with `a = -3 mod p` and `b` the 256-bit constant from SP 800-186.
-//! We use the `a = -3` optimized addition / doubling formulas from
-//! the EFD.
+//! Doubling uses the `a = -3` formulas `dbl-2001-b`, and mixed addition the
+//! formulas `madd-2007-bl`, of the Explicit-Formulas Database (EFD).
 //!
 //! A point is stored as three [`Fp`] coordinates `(X, Y, Z)`. The
 //! affine representative is `(X · Z^-2, Y · Z^-3)`. The point at
@@ -171,9 +171,8 @@ impl Point {
     }
 
     /// Jacobian doubling with the `a = -3` optimization (EFD
-    /// `dbl-2001-b`). Handles the identity correctly: doubling the
-    /// identity returns the identity because every output is
-    /// multiplied by `Z` (which is zero).
+    /// `dbl-2001-b`). The double of the identity is the identity, since
+    /// `Z3 = 2·Y·Z` is zero when `Z` is.
     pub(crate) fn double(&self) -> Point {
         let mut out = Point::identity();
         self.double_into(&mut out);
@@ -305,10 +304,11 @@ impl Point {
     /// [`Point::add_mixed`] has, would make the time depend on the scalar's
     /// leading zero bits.
     ///
-    /// The result is wrong when `self` is `±other`, which
-    /// [`add_mixed`](Self::add_mixed) handles. With a scalar below `n` the
-    /// ladder reaches that only at the last bit of `n − 1`, which is clear,
-    /// so the sum is not selected.
+    /// The result is wrong when `self` is `other`: the formula gives the
+    /// identity, where [`add_mixed`](Self::add_mixed) doubles. With a scalar
+    /// below `n` the ladder does not reach that: the doubled accumulator is
+    /// an even multiple of the point, at most `n − 1`, and the smallest even
+    /// multiple equal to the point is `n + 1`.
     fn add_mixed_ct(&self, other_x: &Fp, other_y: &Fp, out: &mut Point) {
         let Point { x, y, z } = self;
         in_place! { Fp:

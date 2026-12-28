@@ -150,7 +150,7 @@ fn internal_refuses_in_integrity_unverified() {
 }
 
 /// The power-up self-tests reach the internals in `SelfTest`: the probe
-/// passes there, and so does every CAST in the crate's inventory.
+/// passes there, and so does every self-test in the crate's `KATS`.
 #[test]
 fn internal_admits_self_test_and_casts_run() {
     isolated("internal_admits_self_test_and_casts_run", || {

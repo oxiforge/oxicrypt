@@ -1,6 +1,6 @@
 //! Encoded messages a verification accepts or refuses, most of them signed
-//! with the 2048-bit key of the power-up self-test. The encoders here share no
-//! code with the verification.
+//! with the 2048-bit key of the power-up self-test. Of the verification's
+//! code, the encoders here share only the hash functions.
 
 #![allow(clippy::unwrap_used)]
 
@@ -139,9 +139,10 @@ fn encoding(k: usize, scheme: Scheme, hash: RsaHash, message: &[u8]) -> Vec<u8> 
     }
 }
 
-/// Messages up to more than 2^24 bytes, each beside one that differs in its
-/// last byte or its length. Under Miri up to 257 bytes, for the cost of the
-/// hash.
+/// Messages up to more than 2^24 bytes, each but the empty one beside one
+/// that differs in its last byte and one that is a byte shorter. Under Miri,
+/// where the hash is slow, up to 257 bytes, each beside one that is a byte
+/// longer.
 #[test]
 fn whole_messages_are_hashed() {
     start_module();

@@ -4,10 +4,8 @@
 //!
 //! # Parameter fixing
 //!
-//! FIPS 186-5 / SP 800-56Br2 do not forbid other hash choices, but this
-//! crate exposes only SHA-256 OAEP, for the same reason as the
-//! PSS module: a single pinned parameter triple keeps the power-up KAT
-//! deterministic and avoids a combinatorial API surface.
+//! SP 800-56Br2 permits other hash functions. This crate offers OAEP with
+//! SHA-256 only.
 //!
 //! # k, hLen, and the PS length cap
 //!
@@ -34,13 +32,9 @@
 //!    `InvalidInput`. A caller cannot learn which check failed from the
 //!    error value.
 //!
-//! The message-length extraction on success is a data-dependent copy —
-//! `mLen` is not hidden from the caller once decryption succeeds, which
-//! is acceptable for OAEP as a KEM (the caller already knows the
-//! expected plaintext length) and consistent with the RFC 8017 API
-//! shape. The copy stays inside a fixed-size stack buffer; no
-//! length-dependent memory allocation or branch-on-secret-exponent
-//! work happens downstream.
+//! The message-length extraction on success is a data-dependent copy into
+//! the caller's buffer. `mLen` is not hidden from the caller: it is
+//! returned.
 
 #![allow(
     clippy::indexing_slicing,
@@ -67,10 +61,9 @@ pub const MAX_MSG_LEN: usize = K - 2 * HLEN - 2;
 /// EME-OAEP-ENCODE for SHA-256.
 ///
 /// Writes a `k`-byte encoded message into `em` from `(label, msg, seed)`
-/// per RFC 8017 §7.1.1 step-for-step. The caller is responsible for
-/// sampling a fresh `hLen`-byte `seed` from a DRBG — the encode path
-/// has no randomness dependency of its own, which keeps it usable
-/// from the power-up KAT with a pinned seed.
+/// per RFC 8017 §7.1.1, without the label length check of step 1a. The
+/// caller is responsible for sampling a fresh `hLen`-byte `seed` from a
+/// DRBG.
 ///
 /// Returns `Ok(None)` if `msg.len() > MAX_MSG_LEN`; there are no other
 /// failure modes for the pinned `(K, HLEN)` configuration.
@@ -279,7 +272,7 @@ pub const MAX_MSG_LEN_4096: usize = MAX_K - 2 * HLEN - 2;
 ///
 /// `em.len()` is the modulus byte length `k` (e.g. 384 for RSA-3072,
 /// 512 for RSA-4096). Returns `Ok(None)` if `msg` is too long for the
-/// given `k`, or if `k > MAX_K`.
+/// given `k`, or if `k` is not from 66 to 512.
 ///
 /// # Errors
 ///
@@ -337,6 +330,8 @@ pub fn emsa_oaep_encode_n(
 /// `em.len()` is the modulus byte length `k`. Writes the recovered
 /// plaintext into `out[..mLen]` and returns `Ok(Some(mLen))` on success.
 /// `out.len()` must be at least `k − 2·hLen − 2`.
+/// Returns `Ok(None)` if the encoding is not valid for `label`, if `k` is
+/// not from 66 to 512, or if `out` is shorter than that.
 ///
 /// Single accumulator, no early exit.
 ///
