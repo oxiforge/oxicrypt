@@ -142,6 +142,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Corrected RSA-2048 PSS signing with a salt from the random bit generator (`RsaPrivateKey2048::sign_pss_sha256`, C `oxi_rsa_2048_sign_pss_sha256`): a key that holds Chinese Remainder Theorem (CRT) values signs with them, and a signature that does not verify under the public key is refused with `InvalidInput`. Releases through 0.28.0 signed with the private exponent `d` and returned the signature unchecked.
 - Guarded the range check of a P-384 private key or per-message secret with `core::hint::black_box`, as a best effort to keep its steps the same for every value below the group order; in 0.28.0 the number of steps can depend on the value.
 - Corrected the crate description of `oxicrypt-ecdsa` to name P-256 and P-384, the curves it implements.
 - Stopped `oxicrypt-keccak-accel` from using AVX2 where the operating system or hypervisor has left the 256-bit registers disabled. In releases through 0.28.0, a build with `accel-keccak` stopped there with an illegal-instruction fault when the four-way permutation ran; it now runs the portable one.

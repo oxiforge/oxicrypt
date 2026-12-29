@@ -8170,9 +8170,11 @@ int oxi_rsa_2048_public_exponent(const OxiRsaPrivateKey2048 *key, uint64_t *e_ou
  On success, writes 256 bytes into `sig_out` and returns `Ok = 0`.
  Otherwise returns `NullPointer = 10` if `key` or `sig_out` is NULL or
  `msg_ptr` is NULL with a non-zero `msg_len`; `InvalidInput = 5` if
- `msg_len` exceeds `PTRDIFF_MAX` or the signing primitive rejects the
- key; `NotOperational = 1` outside the `Operational` state, including
- for a handle created before the module entered `Error`; or
+ `msg_len` exceeds `PTRDIFF_MAX`, the message is longer than 2^61 − 1
+ bytes, the signing primitive rejects the key, or the signature does not
+ verify under the public key;
+ `NotOperational = 1` outside the `Operational` state, including for a
+ handle created before the module entered `Error`; or
  `AlgorithmRestricted = 6` if the active profile does not admit RSA-2048
  PKCS#1 v1.5 signing. The signature is written only on success.
 
@@ -8203,8 +8205,9 @@ int oxi_rsa_2048_sign_pkcs1_v15_sha256(const OxiRsaPrivateKey2048 *key,
  `AlgorithmRestricted = 6` if the active profile does not admit RSA-2048
  PSS signing; the DRBG's codes when it produces no output (`Busy = 32`,
  `EntropyUnavailable = 33`, `NotOperational = 1`); or `InvalidInput = 5`
- if the signing primitive rejects the key. The signature is written only
- on success.
+ if the message is longer than 2^61 − 1 bytes, the signing primitive
+ rejects the key, or the signature does not verify under the public key.
+ The signature is written only on success.
 
  # Safety
 
@@ -8394,9 +8397,11 @@ int oxi_rsa_3072_public_exponent(const OxiRsaPrivateKey3072 *key, uint64_t *e_ou
  On success, writes 384 bytes into `sig_out` and returns `Ok = 0`.
  Otherwise returns `NullPointer = 10` if `key` or `sig_out` is NULL or
  `msg_ptr` is NULL with a non-zero `msg_len`; `InvalidInput = 5` if
- `msg_len` exceeds `PTRDIFF_MAX` or the signing primitive rejects the
- key; `NotOperational = 1` outside the `Operational` state, including
- for a handle created before the module entered `Error`; or
+ `msg_len` exceeds `PTRDIFF_MAX`, the message is longer than 2^61 − 1
+ bytes, the signing primitive rejects the key, or the signature does not
+ verify under the public key;
+ `NotOperational = 1` outside the `Operational` state, including for a
+ handle created before the module entered `Error`; or
  `AlgorithmRestricted = 6` if the active profile does not admit RSA-3072
  PKCS#1 v1.5 signing. The signature is written only on success.
 
@@ -8427,8 +8432,9 @@ int oxi_rsa_3072_sign_pkcs1_v15_sha256(const OxiRsaPrivateKey3072 *key,
  `AlgorithmRestricted = 6` if the active profile does not admit RSA-3072
  PSS signing; the DRBG's codes when it produces no output (`Busy = 32`,
  `EntropyUnavailable = 33`, `NotOperational = 1`); or `InvalidInput = 5`
- if the signing primitive rejects the key. The signature is written only
- on success.
+ if the message is longer than 2^61 − 1 bytes, the signing primitive
+ rejects the key, or the signature does not verify under the public key.
+ The signature is written only on success.
 
  # Safety
 
@@ -8617,9 +8623,11 @@ int oxi_rsa_4096_public_exponent(const OxiRsaPrivateKey4096 *key, uint64_t *e_ou
  On success, writes 512 bytes into `sig_out` and returns `Ok = 0`.
  Otherwise returns `NullPointer = 10` if `key` or `sig_out` is NULL or
  `msg_ptr` is NULL with a non-zero `msg_len`; `InvalidInput = 5` if
- `msg_len` exceeds `PTRDIFF_MAX` or the signing primitive rejects the
- key; `NotOperational = 1` outside the `Operational` state, including
- for a handle created before the module entered `Error`; or
+ `msg_len` exceeds `PTRDIFF_MAX`, the message is longer than 2^61 − 1
+ bytes, the signing primitive rejects the key, or the signature does not
+ verify under the public key;
+ `NotOperational = 1` outside the `Operational` state, including for a
+ handle created before the module entered `Error`; or
  `AlgorithmRestricted = 6` if the active profile does not admit RSA-4096
  PKCS#1 v1.5 signing. The signature is written only on success.
 
@@ -8650,8 +8658,9 @@ int oxi_rsa_4096_sign_pkcs1_v15_sha256(const OxiRsaPrivateKey4096 *key,
  `AlgorithmRestricted = 6` if the active profile does not admit RSA-4096
  PSS signing; the DRBG's codes when it produces no output (`Busy = 32`,
  `EntropyUnavailable = 33`, `NotOperational = 1`); or `InvalidInput = 5`
- if the signing primitive rejects the key. The signature is written only
- on success.
+ if the message is longer than 2^61 − 1 bytes, the signing primitive
+ rejects the key, or the signature does not verify under the public key.
+ The signature is written only on success.
 
  # Safety
 

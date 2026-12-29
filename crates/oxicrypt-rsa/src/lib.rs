@@ -8,8 +8,7 @@
 //! [`rsa3072::RsaPrivateKey3072`], [`rsa4096::RsaPrivateKey4096`])
 //! that runs a FIPS 140-3 IG 10.3.A pairwise consistency test on
 //! construction and selects the CRT sign path with Bellcore
-//! verify-after-sign when CRT material is present, except in
-//! [`RsaPrivateKey2048::sign_pss_sha256`], which always signs with `d`.
+//! verify-after-sign when CRT material is present.
 //!
 //! # Approved services
 //!
@@ -1409,9 +1408,8 @@ fn pairwise_consistency_test_2048_internal_unguarded(
 
 /// Private CRT components held inside an [`RsaPrivateKey2048`]. All
 /// five fields are 1024-bit CSPs. When present, signing routes
-/// through the Garner-recombine path with Bellcore verify-after-sign,
-/// except [`RsaPrivateKey2048::sign_pss_sha256`]; that method, and
-/// signing when they are absent, use the direct `m^d mod n` ladder
+/// through the Garner-recombine path with Bellcore verify-after-sign.
+/// When they are absent, signing uses the direct `m^d mod n` ladder
 /// on the 2048-bit context.
 #[derive(Clone)]
 #[allow(clippy::struct_field_names)]
@@ -1446,9 +1444,7 @@ impl Drop for CrtComponents {
 /// When the handle carries CRT components (either from
 /// [`Self::from_components_crt`] or from a fresh [`Self::generate`]
 /// call), signing uses the Chinese-Remainder decomposition with a
-/// Bellcore / Shamir verify-after-sign fault check, except
-/// [`Self::sign_pss_sha256`], which uses the direct ladder and no
-/// fault check. When the handle
+/// Bellcore / Shamir verify-after-sign fault check. When the handle
 /// was constructed through the non-CRT [`Self::from_components`]
 /// path, signing uses the direct `m^d mod n` ladder and does not
 /// run the Bellcore check — it is structurally impossible to fault
@@ -1509,8 +1505,8 @@ impl RsaPrivateKey2048 {
     ///
     /// The pairwise consistency test signs on the CRT path, with the Bellcore
     /// check, and verifies under `(n, e)`. It does not use `d`, so a `d` that
-    /// does not match the other components is accepted.
-    /// [`Self::sign_pss_sha256`] signs with `d`.
+    /// does not match the other components is accepted. Signing and
+    /// decryption with the key use the CRT components and not `d`.
     ///
     /// # Errors
     ///
@@ -1624,10 +1620,10 @@ impl RsaPrivateKey2048 {
     /// Returns [`Error::NotOperational`] if the FIPS module is no
     /// longer operational at call time,
     /// [`Error::AlgorithmRestricted`] when the active profile does not
-    /// admit the service, or [`Error::InvalidInput`] if the handle's key is
-    /// refused, if, for a handle with CRT components, the signature does not
-    /// verify under the public key, or if the message is longer than SHA-256
-    /// accepts.
+    /// admit the service, or [`Error::InvalidInput`] if the message is
+    /// longer than SHA-256 accepts, if the handle's key is refused, or if,
+    /// for a handle with CRT components, the signature does not verify under
+    /// the public key.
     pub fn sign_pkcs1_v15_sha256(
         &self,
         msg: &[u8],
@@ -1668,10 +1664,10 @@ impl RsaPrivateKey2048 {
     /// Returns [`Error::NotOperational`] if the FIPS module is no
     /// longer operational at call time,
     /// [`Error::AlgorithmRestricted`] when the active profile does not
-    /// admit the service, or [`Error::InvalidInput`] if the handle's key is
-    /// refused, if, for a handle with CRT components, the signature does not
-    /// verify under the public key, or if the message is longer than SHA-256
-    /// accepts.
+    /// admit the service, or [`Error::InvalidInput`] if the message is
+    /// longer than SHA-256 accepts, if the handle's key is refused, or if,
+    /// for a handle with CRT components, the signature does not verify under
+    /// the public key.
     pub fn sign_pss_sha256_with_salt(
         &self,
         msg: &[u8],
@@ -1703,10 +1699,6 @@ impl RsaPrivateKey2048 {
     /// [`Rbg`]. Two signatures of one message are the same when the
     /// generator gives the same salt twice.
     ///
-    /// This method always signs with `d` through the direct ladder, even
-    /// when the handle holds CRT components, so no Bellcore check runs on
-    /// the result.
-    ///
     /// The generator is advanced by exactly one `fill` call of
     /// [`pss::SLEN`] = 32 bytes per invocation.
     ///
@@ -1719,7 +1711,9 @@ impl RsaPrivateKey2048 {
     /// random bit generator reports less than
     /// [`RSA_2048_RBG_STRENGTH_BITS`], [`Error::Rbg`] if the random bit
     /// generator produces no output, or [`Error::InvalidInput`] if the
-    /// handle's key is refused or the message is longer than SHA-256 accepts.
+    /// message is longer than SHA-256 accepts, if the handle's key is
+    /// refused, or if, for a handle with CRT components, the signature does
+    /// not verify under the public key.
     pub fn sign_pss_sha256<R: Rbg>(
         &self,
         drbg: &mut R,
@@ -1732,8 +1726,7 @@ impl RsaPrivateKey2048 {
         }
         let mut salt = [0u8; pss::SLEN];
         drbg.fill(&mut salt).map_err(Error::Rbg)?;
-        rsa_pss_sign_2048_sha256_internal_unguarded(&self.n_bytes, &self.d_bytes, msg, &salt)?
-            .ok_or(Error::InvalidInput)
+        self.sign_pss_sha256_with_salt(msg, &salt)
     }
 
     /// Decrypt an RSAES-OAEP ciphertext using SHA-256 for both the
@@ -2446,6 +2439,105 @@ mod tests {
         pss_verify_2048(RsaHash::Sha256, n, 65537, msg, &sig2).expect("sig2 verifies");
     }
 
+    /// `sign_pss_sha256` signs with the CRT parts when the key holds them:
+    /// a `d` that belongs to no part of the key does not reach the
+    /// signature.
+    #[test]
+    fn pss_sign_with_a_drbg_salt_uses_the_crt_parts() {
+        let _ = init_with_tests(&[KatEntry {
+            name: "rsa-2048-pss-crt-path",
+            run: self_test,
+        }]);
+        let mut drbg = oxicrypt_drbg::HmacDrbgSha256::new();
+        drbg.instantiate_from_module(b"rsa2048-pss-crt-path")
+            .unwrap();
+        let mut key = RsaPrivateKey2048::generate(&mut drbg, 65537).unwrap();
+        key.d_bytes[255] ^= 0x02;
+
+        let msg = b"rsa2048 pss crt path";
+        let sig = key.sign_pss_sha256(&mut drbg, msg).unwrap();
+        pss_verify_2048(RsaHash::Sha256, &key.n_bytes, 65537, msg, &sig).unwrap();
+    }
+
+    /// `sign_pss_sha256` returns no signature when `dP`, `dQ` or `qInv` is
+    /// wrong: the result is checked under the public key before it is
+    /// released.
+    #[test]
+    fn pss_sign_with_a_drbg_salt_refuses_a_faulty_crt_part() {
+        let _ = init_with_tests(&[KatEntry {
+            name: "rsa-2048-pss-crt-fault",
+            run: self_test,
+        }]);
+        let mut drbg = oxicrypt_drbg::HmacDrbgSha256::new();
+        drbg.instantiate_from_module(b"rsa2048-pss-crt-fault")
+            .unwrap();
+        let mut key = RsaPrivateKey2048::generate(&mut drbg, 65537).unwrap();
+        let parts: [fn(&mut CrtComponents) -> &mut [u8; U1024_BYTES]; 3] = [
+            |crt| &mut crt.dp_bytes,
+            |crt| &mut crt.dq_bytes,
+            |crt| &mut crt.qinv_bytes,
+        ];
+        for (index, part) in parts.into_iter().enumerate() {
+            part(key.crt.as_mut().unwrap())[127] ^= 0x02;
+            assert_eq!(
+                key.sign_pss_sha256(&mut drbg, b"rsa2048 pss crt fault"),
+                Err(Error::InvalidInput),
+                "part {index}"
+            );
+            part(key.crt.as_mut().unwrap())[127] ^= 0x02;
+            assert!(
+                key.sign_pss_sha256(&mut drbg, b"rsa2048 pss crt fault")
+                    .is_ok(),
+                "part {index} restored"
+            );
+        }
+        assert!(oxicrypt_module::is_operational());
+    }
+
+    /// The salt of a PSS signature, recovered from its encoded message
+    /// (RFC 8017 §9.1.2 steps 5 to 11).
+    fn salt_of(n: &[u8; RSA_2048_MODULUS_BYTES], e: u64, sig: &[u8; 256]) -> [u8; pss::SLEN] {
+        let ctx = MontCtx2048::new(U2048::from_be_bytes(n)).unwrap();
+        let em = ctx
+            .pow_public_u64(&U2048::from_be_bytes(sig), e)
+            .to_be_bytes();
+        let (masked_db, rest) = em.split_at(pss::EM_LEN - pss::HLEN - 1);
+        let mut mask = [0u8; pss::EM_LEN];
+        let mask = &mut mask[..masked_db.len()];
+        pss::mgf1_sha256(&rest[..pss::HLEN], mask).unwrap();
+        let (_, masked_salt) = masked_db.split_last_chunk::<{ pss::SLEN }>().unwrap();
+        let (_, salt_mask) = mask.split_last_chunk::<{ pss::SLEN }>().unwrap();
+        core::array::from_fn(|i| masked_salt[i] ^ salt_mask[i])
+    }
+
+    /// `sign_pss_sha256` makes one draw of the salt's length and the
+    /// signature holds the whole of it, for a key with CRT parts and for one
+    /// without.
+    #[test]
+    fn pss_sign_draws_one_salt_and_the_signature_holds_it() {
+        use crate::test_support::RecordsDraws;
+        let _ = init_with_tests(&[KatEntry {
+            name: "rsa-2048-pss-salt-draw",
+            run: self_test,
+        }]);
+        let mut drbg = oxicrypt_drbg::HmacDrbgSha256::new();
+        drbg.instantiate_from_module(b"rsa2048-pss-salt-draw")
+            .unwrap();
+        let with_crt = RsaPrivateKey2048::generate(&mut drbg, 65537).unwrap();
+        let without_crt =
+            RsaPrivateKey2048::from_components(&KAT_N_BYTES, KAT_E, &KAT_D_BYTES).unwrap();
+        let msg = b"rsa2048 pss salt draw";
+        for (key, e) in [(&with_crt, 65537), (&without_crt, KAT_E)] {
+            let mut recorder = RecordsDraws::new(&mut drbg);
+            let sig = key.sign_pss_sha256(&mut recorder, msg).unwrap();
+            let [draw] = recorder.draws.as_slice() else {
+                panic!("{} draws", recorder.draws.len());
+            };
+            assert_eq!(salt_of(&key.n_bytes, e, &sig).as_slice(), draw.as_slice());
+            pss_verify_2048(RsaHash::Sha256, &key.n_bytes, e, msg, &sig).unwrap();
+        }
+    }
+
     /// A freshly-generated key exposes the CRT path and the CRT
     /// sign primitive produces a signature that matches what the
     /// non-CRT `d`-based primitive would produce over the same
@@ -2890,6 +2982,36 @@ pub(crate) mod test_support {
 
         fn strength_bits(&self) -> u32 {
             self.0
+        }
+    }
+
+    /// An [`Rbg`] that passes each request to `source` and keeps a copy of
+    /// what it returned.
+    pub(crate) struct RecordsDraws<'a, R: Rbg> {
+        source: &'a mut R,
+        pub(crate) draws: std::vec::Vec<std::vec::Vec<u8>>,
+    }
+
+    impl<'a, R: Rbg> RecordsDraws<'a, R> {
+        pub(crate) fn new(source: &'a mut R) -> Self {
+            Self {
+                source,
+                draws: std::vec::Vec::new(),
+            }
+        }
+    }
+
+    impl<R: Rbg> oxicrypt_module::NotApprovedOutsideWorkspaceSealed for RecordsDraws<'_, R> {}
+
+    impl<R: Rbg> Rbg for RecordsDraws<'_, R> {
+        fn fill(&mut self, out: &mut [u8]) -> Result<(), RbgError> {
+            self.source.fill(out)?;
+            self.draws.push(out.to_vec());
+            Ok(())
+        }
+
+        fn strength_bits(&self) -> u32 {
+            self.source.strength_bits()
         }
     }
 }

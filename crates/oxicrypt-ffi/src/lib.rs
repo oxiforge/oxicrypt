@@ -13458,9 +13458,11 @@ pub unsafe extern "C" fn oxi_rsa_2048_public_exponent(
 /// On success, writes 256 bytes into `sig_out` and returns `Ok = 0`.
 /// Otherwise returns `NullPointer = 10` if `key` or `sig_out` is NULL or
 /// `msg_ptr` is NULL with a non-zero `msg_len`; `InvalidInput = 5` if
-/// `msg_len` exceeds `PTRDIFF_MAX` or the signing primitive rejects the
-/// key; `NotOperational = 1` outside the `Operational` state, including
-/// for a handle created before the module entered `Error`; or
+/// `msg_len` exceeds `PTRDIFF_MAX`, the message is longer than 2^61 − 1
+/// bytes, the signing primitive rejects the key, or the signature does not
+/// verify under the public key;
+/// `NotOperational = 1` outside the `Operational` state, including for a
+/// handle created before the module entered `Error`; or
 /// `AlgorithmRestricted = 6` if the active profile does not admit RSA-2048
 /// PKCS#1 v1.5 signing. The signature is written only on success.
 ///
@@ -13513,8 +13515,9 @@ pub unsafe extern "C" fn oxi_rsa_2048_sign_pkcs1_v15_sha256(
 /// `AlgorithmRestricted = 6` if the active profile does not admit RSA-2048
 /// PSS signing; the DRBG's codes when it produces no output (`Busy = 32`,
 /// `EntropyUnavailable = 33`, `NotOperational = 1`); or `InvalidInput = 5`
-/// if the signing primitive rejects the key. The signature is written only
-/// on success.
+/// if the message is longer than 2^61 − 1 bytes, the signing primitive
+/// rejects the key, or the signature does not verify under the public key.
+/// The signature is written only on success.
 ///
 /// # Safety
 ///
@@ -13871,9 +13874,11 @@ pub unsafe extern "C" fn oxi_rsa_3072_public_exponent(
 /// On success, writes 384 bytes into `sig_out` and returns `Ok = 0`.
 /// Otherwise returns `NullPointer = 10` if `key` or `sig_out` is NULL or
 /// `msg_ptr` is NULL with a non-zero `msg_len`; `InvalidInput = 5` if
-/// `msg_len` exceeds `PTRDIFF_MAX` or the signing primitive rejects the
-/// key; `NotOperational = 1` outside the `Operational` state, including
-/// for a handle created before the module entered `Error`; or
+/// `msg_len` exceeds `PTRDIFF_MAX`, the message is longer than 2^61 − 1
+/// bytes, the signing primitive rejects the key, or the signature does not
+/// verify under the public key;
+/// `NotOperational = 1` outside the `Operational` state, including for a
+/// handle created before the module entered `Error`; or
 /// `AlgorithmRestricted = 6` if the active profile does not admit RSA-3072
 /// PKCS#1 v1.5 signing. The signature is written only on success.
 ///
@@ -13926,8 +13931,9 @@ pub unsafe extern "C" fn oxi_rsa_3072_sign_pkcs1_v15_sha256(
 /// `AlgorithmRestricted = 6` if the active profile does not admit RSA-3072
 /// PSS signing; the DRBG's codes when it produces no output (`Busy = 32`,
 /// `EntropyUnavailable = 33`, `NotOperational = 1`); or `InvalidInput = 5`
-/// if the signing primitive rejects the key. The signature is written only
-/// on success.
+/// if the message is longer than 2^61 − 1 bytes, the signing primitive
+/// rejects the key, or the signature does not verify under the public key.
+/// The signature is written only on success.
 ///
 /// # Safety
 ///
@@ -14283,9 +14289,11 @@ pub unsafe extern "C" fn oxi_rsa_4096_public_exponent(
 /// On success, writes 512 bytes into `sig_out` and returns `Ok = 0`.
 /// Otherwise returns `NullPointer = 10` if `key` or `sig_out` is NULL or
 /// `msg_ptr` is NULL with a non-zero `msg_len`; `InvalidInput = 5` if
-/// `msg_len` exceeds `PTRDIFF_MAX` or the signing primitive rejects the
-/// key; `NotOperational = 1` outside the `Operational` state, including
-/// for a handle created before the module entered `Error`; or
+/// `msg_len` exceeds `PTRDIFF_MAX`, the message is longer than 2^61 − 1
+/// bytes, the signing primitive rejects the key, or the signature does not
+/// verify under the public key;
+/// `NotOperational = 1` outside the `Operational` state, including for a
+/// handle created before the module entered `Error`; or
 /// `AlgorithmRestricted = 6` if the active profile does not admit RSA-4096
 /// PKCS#1 v1.5 signing. The signature is written only on success.
 ///
@@ -14338,8 +14346,9 @@ pub unsafe extern "C" fn oxi_rsa_4096_sign_pkcs1_v15_sha256(
 /// `AlgorithmRestricted = 6` if the active profile does not admit RSA-4096
 /// PSS signing; the DRBG's codes when it produces no output (`Busy = 32`,
 /// `EntropyUnavailable = 33`, `NotOperational = 1`); or `InvalidInput = 5`
-/// if the signing primitive rejects the key. The signature is written only
-/// on success.
+/// if the message is longer than 2^61 − 1 bytes, the signing primitive
+/// rejects the key, or the signature does not verify under the public key.
+/// The signature is written only on success.
 ///
 /// # Safety
 ///
@@ -15162,6 +15171,56 @@ mod partial_output_tests {
                 0x2e, 0x32, 0xcf, 0xf7,
             ]
         );
+    }
+
+    /// `oxi_rsa_2048_sign_pss_sha256` writes a signature that verifies over
+    /// the message it was given, and leaves its output untouched when the
+    /// DRBG handle has no instantiation.
+    #[test]
+    fn rsa_2048_pss_signature_verifies_and_a_refusal_writes_nothing() {
+        setup();
+        let mut drbg = ptr::null_mut();
+        let mut fresh = ptr::null_mut();
+        let mut key = ptr::null_mut();
+        let mut modulus = [0_u8; 256];
+        let mut signature = [0xA5_u8; 256];
+        let mut untouched = [0xA5_u8; 256];
+        let msg = b"rsa2048 pss through c";
+        // SAFETY: the three handles are live from their constructors to
+        // their `_free` calls, and every buffer outlives the calls and has the
+        // size the function reads or writes.
+        unsafe {
+            assert_eq!(crate::drbg::oxi_hmac_drbg_sha256_new(&raw mut drbg), 0);
+            assert_eq!(crate::drbg::oxi_hmac_drbg_sha256_new(&raw mut fresh), 0);
+            assert_eq!(
+                crate::drbg::oxi_hmac_drbg_sha256_instantiate_from_module(drbg, ptr::null(), 0),
+                0
+            );
+            assert_eq!(
+                oxi_rsa_2048_private_key_new_generate(drbg, 65537, &raw mut key),
+                0
+            );
+            assert_eq!(oxi_rsa_2048_modulus(key, modulus.as_mut_ptr()), 0);
+            let sign = |drbg, out: &mut [u8; 256]| {
+                oxi_rsa_2048_sign_pss_sha256(key, drbg, msg.as_ptr(), msg.len(), out.as_mut_ptr())
+            };
+            assert_eq!(sign(fresh, &mut untouched), R::Uninstantiated as c_int);
+            assert_eq!(sign(drbg, &mut signature), R::Ok as c_int);
+            assert_eq!(
+                oxi_rsa_pss_verify_2048_sha256(
+                    modulus.as_ptr(),
+                    65537,
+                    msg.as_ptr(),
+                    msg.len(),
+                    signature.as_ptr()
+                ),
+                R::Ok as c_int
+            );
+            oxi_rsa_2048_private_key_free(key);
+            crate::drbg::oxi_hmac_drbg_sha256_free(fresh);
+            crate::drbg::oxi_hmac_drbg_sha256_free(drbg);
+        }
+        assert_eq!(untouched, [0xA5_u8; 256]);
     }
 
     /// A two-output key generation whose second write is refused zeroizes

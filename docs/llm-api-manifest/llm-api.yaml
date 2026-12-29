@@ -1112,7 +1112,7 @@ types:
     security:
       contains_secret: true
       zeroize_on_drop: true
-      constant_time: true
+      constant_time: false
 
   - name: EcdsaP256PrivateKey
     module: oxicrypt-ecdsa
@@ -11257,7 +11257,7 @@ functions:
       - description: Returns a valid RSASSA-PKCS1-v1_5 signature; when the key holds CRT components, performs Bellcore verify-after-sign internally.
     thread_safety: thread-safe
     security:
-      constant_time: true
+      constant_time: false
       handles_secrets: true
       fips_approved: true
       fips_gate: Operational
@@ -29303,13 +29303,13 @@ functions:
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
     security:
-      constant_time: true
+      constant_time: false
       handles_secrets: true
       fips_approved: true
 
   - name: oxi_rsa_2048_sign_pss_sha256
     module: oxicrypt-ffi
-    description: Sign msg with RSASSA-PSS SHA-256 under the RSA-2048 handle, sampling a fresh 32-byte salt from the caller's DRBG per call (FIPS 186-5 §5.4 / RFC 8017 §8.1); MGF1 hash SHA-256; always signs with d, not the CRT path, so no Bellcore check runs.
+    description: Sign msg with RSASSA-PSS SHA-256 under the RSA-2048 handle, sampling a fresh 32-byte salt from the caller's DRBG per call (FIPS 186-5 §5.4 / RFC 8017 §8.1); MGF1 hash SHA-256; routed through the CRT path with Bellcore verify-after-sign so a CRT fault collapses to OxiResult::InvalidInput = 5.
     signature: >-
       int oxi_rsa_2048_sign_pss_sha256(const OxiRsaPrivateKey2048 *key,
       OxiHmacDrbgSha256 *drbg, const uint8_t *msg_ptr,
@@ -29348,7 +29348,7 @@ functions:
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
     security:
-      constant_time: true
+      constant_time: false
       handles_secrets: true
       fips_approved: true
 
@@ -29460,7 +29460,7 @@ functions:
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
     security:
-      constant_time: true
+      constant_time: false
       handles_secrets: true
       fips_approved: true
 
@@ -29614,7 +29614,7 @@ functions:
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
     security:
-      constant_time: true
+      constant_time: false
       handles_secrets: true
       fips_approved: true
 
@@ -29659,7 +29659,7 @@ functions:
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
     security:
-      constant_time: true
+      constant_time: false
       handles_secrets: true
       fips_approved: true
 
@@ -29771,7 +29771,7 @@ functions:
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
     security:
-      constant_time: true
+      constant_time: false
       handles_secrets: true
       fips_approved: true
 
@@ -29925,7 +29925,7 @@ functions:
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
     security:
-      constant_time: true
+      constant_time: false
       handles_secrets: true
       fips_approved: true
 
@@ -29970,7 +29970,7 @@ functions:
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
     security:
-      constant_time: true
+      constant_time: false
       handles_secrets: true
       fips_approved: true
 
@@ -30082,7 +30082,7 @@ functions:
         - name: NullPointer
           condition: A pointer argument that the call requires was NULL.
     security:
-      constant_time: true
+      constant_time: false
       handles_secrets: true
       fips_approved: true
 
