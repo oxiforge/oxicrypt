@@ -59,8 +59,9 @@
 #   CONTRIBUTING.md and the PR template state the rule and point
 #   here rather than restating the argument.
 #
-#   Either way the --no-verify loophole is fine; the hook's purpose is
-#   to force the thought, not to make the thought impossible to skip.
+#   --no-verify skips both checks at once, so use it only when each of
+#   them has been answered. It is for this hook alone: on `git push` the
+#   same flag also skips the leak checks.
 #
 # Portability:
 #   The hook no-ops when neither target exists in this repo, so it can

@@ -446,9 +446,9 @@ crate — directly or by reference — do all that apply:
    `initialize`. The
    guard is not one of the service gates the check looks for, so it does not bring the function into
    the manifest. Before the coverage check, the same script runs a guard sweep: it finds the public
-   `*_internal` functions, the functions listed in `GUARDED_EXTRA` (the key accessors, the hash,
-   XOF, MAC, AES and CMAC output points, and the KDF service entry points) and the functions macros
-   in `GUARDED_MACROS` define, requires each body to open with that guard or its token form (only
+   `*_internal` functions, the functions listed in `GUARDED_EXTRA` (the key accessors, the ECDSA
+   testing interfaces, the hash, XOF, MAC, AES and CMAC output points, and the KDF service entry
+   points) and the functions macros in `GUARDED_MACROS` define, requires each body to open with that guard or its token form (only
    the KDF service entry points may open with the service gate instead), and fails unless the
    count equals `GUARDED_COUNT` in the script, so adding a guarded function means raising that
    count. Its positive control, run by `check-lama-manifests.sh` and the CI `lama` job, is

@@ -28,12 +28,9 @@ of this file is the evidence that the thresholds predate the results.
 
 ## Independence analysis (ISC-121 — 2D/3D min-entropy oracles O1–O4)
 
-Pre-registered **before the first oracle run** for the `maxwell independence`
-subcommand (design of record: `docs/design/independence-analysis.md`; ratified
-2026-07-09). These are oracle tolerances for a reviewer-facing evidence
-subcommand, not EA-parity bounds — the naive uniform ≤ 0.01 tolerance was proven
-unachievable and is withdrawn (panel Stat-1/Build-1); the pairs/triplets bias
-windows below were derived from the max-of-bins + confidence-width math at the
+The tolerances of the oracles for the `maxwell independence` subcommand (design: `docs/design/independence-analysis.md`). These are oracle tolerances for a reviewer-facing evidence
+subcommand, not EA-parity bounds — a uniform tolerance of ≤ 0.01 is not achievable, and the
+pairs/triplets bias windows below were derived from the max-of-bins + confidence-width math at the
 test `n`.
 
 - **O1 — analytic recovery, two regimes (test n = 1,000,000):**

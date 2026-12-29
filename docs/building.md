@@ -108,17 +108,23 @@ targets.
 
 ## Running tests
 
-The full suite needs nothing beyond the toolchain. Two documents it can assert against are
-optional and absent by default — the SP 800-90B reference datasets and the withheld Security Policy
-(see [`../CONTRIBUTING.md`](../CONTRIBUTING.md) and
-[`security-policy/README.md`](security-policy/README.md)) — and the tests that need them skip and
-say so rather than failing.
+The suite needs the toolchain, Python 3, Bash with awk and, on Linux, binutils.
+
+- **The signed library.** The `oxicrypt` crate links it from `OXICRYPT_LIB_DIR`, and
+  `scripts/bindings-fixture.sh` builds one on Linux. The commands below set `OXICRYPT_LIB_OPTIONAL=1` with no
+  library directory, which leaves out the tests that link the library.
+- **The SP 800-90B reference datasets,** which are public. Without them, a test of one dataset skips,
+  and the tests that every dataset was compared fail and name what is missing.
+  `OXICRYPT_EA_DATA_OPTIONAL=1` turns those failures into warnings, and the run then proves nothing
+  about parity with the reference implementation (see [`../CONTRIBUTING.md`](../CONTRIBUTING.md)).
+- **The Security Policy** is withheld, and the tests that read it skip where it is absent (see
+  [`security-policy/README.md`](security-policy/README.md)).
 
 ```bash
-# Full test suite. The three post-quantum crates run on their own: cargo unifies
+# The test suite. The three post-quantum crates run on their own: cargo unifies
 # a feature across a workspace build, so their compile_fail doctests pass only
 # per package.
-cargo test --workspace --exclude oxicrypt-ml-dsa --exclude oxicrypt-ml-kem --exclude oxicrypt-slh-dsa
+OXICRYPT_LIB_OPTIONAL=1 cargo test --workspace --exclude oxicrypt-ml-dsa --exclude oxicrypt-ml-kem --exclude oxicrypt-slh-dsa
 cargo test -p oxicrypt-ml-dsa -p oxicrypt-ml-kem -p oxicrypt-slh-dsa
 cargo test -p oxicrypt-ml-dsa -p oxicrypt-ml-kem -p oxicrypt-slh-dsa --features testing-interfaces --tests
 
