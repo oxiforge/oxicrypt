@@ -87,7 +87,7 @@ they have their own row.
 | Gate | Command |
 |---|---|
 | Build | `OXICRYPT_LIB_OPTIONAL=1 cargo build --release --workspace` |
-| Tests | `OXICRYPT_LIB_OPTIONAL=1 cargo test --workspace --all-features --exclude oxicrypt-ml-dsa --exclude oxicrypt-ml-kem --exclude oxicrypt-slh-dsa`, then `cargo test -p oxicrypt-ml-dsa -p oxicrypt-ml-kem -p oxicrypt-slh-dsa` and the same with `--features testing-interfaces --tests`. Cargo unifies a feature across a workspace build, so the `compile_fail` doctests of the three post-quantum crates pass only per package. Then `cargo nextest run -p <package> --features fault-injection` for each of `oxicrypt-aes`, `oxicrypt-cmac`, `oxicrypt-drbg`, `oxicrypt-ecdh`, `oxicrypt-ecdsa`, `oxicrypt-eddsa`, `oxicrypt-ml-dsa`, `oxicrypt-ml-kem`, `oxicrypt-rsa`, `oxicrypt-slh-dsa` and `oxicrypt-cli`: these run the pairwise consistency failure and wipe tests, and need nextest because a fault seam is process-wide. Run the `oxicrypt-slh-dsa` ones with `--release`, the profile continuous integration runs them in. |
+| Tests | `OXICRYPT_LIB_OPTIONAL=1 cargo test --workspace --all-features --exclude oxicrypt-ml-dsa --exclude oxicrypt-ml-kem --exclude oxicrypt-slh-dsa`, then `cargo test -p oxicrypt-ml-dsa -p oxicrypt-ml-kem -p oxicrypt-slh-dsa` and the same with `--features testing-interfaces --tests`. Cargo unifies a feature across a workspace build, so the `compile_fail` doctests of the three post-quantum crates pass only per package. Then `cargo nextest run -p <package> --features fault-injection` for each of `oxicrypt-aes`, `oxicrypt-cmac`, `oxicrypt-drbg`, `oxicrypt-ecdh`, `oxicrypt-ecdsa`, `oxicrypt-eddsa`, `oxicrypt-ml-dsa`, `oxicrypt-ml-kem`, `oxicrypt-rsa`, `oxicrypt-slh-dsa` and `oxicrypt-cli`: these run the pairwise consistency failure and wipe tests, and need nextest because a fault seam is process-wide. Run the `oxicrypt-slh-dsa` ones with `--release`, the profile continuous integration runs them in. Without the Security Policy, export `OXICRYPT_SECURITY_POLICY_OPTIONAL=1` for this row (see below). |
 | Clippy (strict) | `OXICRYPT_LIB_OPTIONAL=1 cargo clippy --all-targets --all-features --release -- -D warnings` |
 | Clippy (aarch64) | `rustup target add aarch64-apple-darwin aarch64-unknown-linux-gnu`, then `OXICRYPT_LIB_OPTIONAL=1 cargo clippy --workspace --all-targets --target <triple> -- -D warnings` for each triple; type-checks only, no ARM hardware needed |
 | Rustdocs | `OXICRYPT_LIB_OPTIONAL=1 cargo doc --no-deps --workspace` (no warnings) |
@@ -172,12 +172,12 @@ tests-pass evidence on a PR touching the estimators.
 
 The FIPS 140-3 Security Policy is withheld from this repository and held privately;
 [`docs/security-policy/README.md`](docs/security-policy/README.md) explains why and how to request
-access. **You need it for nothing.** The test row of the gate stack above passes without it and without any other configuration: the five `doc-guard` tests that assert the document's stated numerals against the
-workspace skip, and `doc_guard::tests::security_policy_is_provisioned` passes with a note saying so.
+access. **You need it for nothing, and one setting stands in for it.** Without the document, run the test row of the gate stack above with `OXICRYPT_SECURITY_POLICY_OPTIONAL=1` exported: `claim_table_matches_policy` of `oxicrypt-drbg` compares the crate's table of entropy claims with the policy's, and fails where the document is absent unless that variable is set. The `doc-guard` tests that assert the document's statements against the
+workspace skip with or without it, and `doc_guard::tests::security_policy_is_provisioned` passes with a note saying so.
 
 That gate only *fails* if your checkout claims to have the document — `$OXICRYPT_SECURITY_POLICY` is
-set, or the sibling clone directory exists — and it is not readable. If you want it silent in a
-scripted environment, set `OXICRYPT_SECURITY_POLICY_OPTIONAL=1`.
+set, or the sibling clone directory exists — and it is not readable. In a
+scripted environment, set `OXICRYPT_SECURITY_POLICY_OPTIONAL=1`: it accepts a document that is absent, and a document that is present but cannot be read still fails.
 
 The pre-commit hook's gem-capture check works the same way: with no policy on disk it is skipped and
 says so, and never blocks you on a document you cannot read.
@@ -304,12 +304,13 @@ vX.Y.Z-18-gc7eaabd      # 18 commits past the vX.Y.Z tag, at commit c7eaabd
 Releases are deliberate, separate acts. **Every version literal is bumped by `scripts/bump-version.sh`, not by hand**: the script's header lists the files, and editing them individually is how they drift apart:
 
 1. Decide the release version `X.Y.Z` per [semver](https://semver.org/). Note that `0.x` is not a lesser kind of version: cargo treats a `0.x` **minor** bump as incompatible, so the pre-1.0 track already carries the "may break you" contract that a major bump carries above 1.0.
-2. On a `chore/release-X.Y.Z` branch, run `./scripts/bump-version.sh X.Y.Z`. It rewrites `Cargo.toml`, `docs/llm-api-manifest/llm-api.yaml`, `lama.yaml` and the manifests of the Rust examples, renames the changelog's `## [Unreleased]` heading to `## [X.Y.Z] - YYYY-MM-DD`, fails if any file still declares the old version, and lists the lines that only mention it.
-3. Open the PR, merge it signature-preserving.
-4. Run every gate on the release commit: start the `ci` workflow by hand on `main` (`gh workflow run ci.yml --ref main`), which narrows nothing, and run `scripts/check-kani-proofs.sh` with no argument, which checks every crate. Then run `scripts/run-fuzz.sh <target>` for each target that script lists. Run `estimators` on its own. The others may run side by side, as far as memory allows: the script states each one's limit. Continuous integration runs neither Kani nor the fuzz targets.
-5. Tag the release commit on `main` `vX.Y.Z` — annotated **and signed** — then `git push origin vX.Y.Z`.
-6. Approve the release workflow's run under "Review deployments". It builds and signs the release tarballs for every platform and attaches them to a draft release for the tag.
-7. Download the draft's files, test them, write the release notes on the draft, and publish it.
+2. On a `chore/release-X.Y.Z` branch, measure the power-up times again with the commands of [`docs/power-up-performance.md`](docs/power-up-performance.md), and bring that document's figures and its reference-platform table up to date. A self-test is narrowed only on such a measurement.
+3. On the same branch, run `./scripts/bump-version.sh X.Y.Z`. It rewrites `Cargo.toml`, `docs/llm-api-manifest/llm-api.yaml`, `lama.yaml` and the manifests of the Rust examples, renames the changelog's `## [Unreleased]` heading to `## [X.Y.Z] - YYYY-MM-DD`, fails if any file still declares the old version, and lists the lines that only mention it.
+4. Open the PR, merge it signature-preserving.
+5. Run every gate on the release commit: start the `ci` workflow by hand on `main` (`gh workflow run ci.yml --ref main`), which narrows nothing, and run `scripts/check-kani-proofs.sh` with no argument, which checks every crate. Then run `scripts/run-fuzz.sh <target>` for each target that script lists. Run `estimators` on its own. The others may run side by side, as far as memory allows: the script states each one's limit. Continuous integration runs neither Kani nor the fuzz targets.
+6. Tag the release commit on `main` `vX.Y.Z` — annotated **and signed** — then `git push origin vX.Y.Z`.
+7. Approve the release workflow's run under "Review deployments". It builds and signs the release tarballs for every platform and attaches them to a draft release for the tag.
+8. Download the draft's files and test them. Run `scripts/android-device-check.sh` on the Android arm64 bundle with an arm64-v8a device ([`docs/integrity-signing.md`](docs/integrity-signing.md)). Write the release notes on the draft, with one line that says the device check passed and names the device's ABI, and publish it.
 
 Pushing the tag starts the release workflow, which refuses a tag that is not annotated, not signed by a key in `keys/allowed-signers`, not on `main`, or whose `X.Y.Z` is not the workspace version. The workflow never publishes: the files tested from the draft are the files published. Publishing to crates.io is a separate step a maintainer runs after the release: 32 of the workspace's 42 members carry `publish = true` and go to crates.io. Note that crates.io reads the version from `Cargo.toml` at publish time and never sees a git tag.
 

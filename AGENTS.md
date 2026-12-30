@@ -306,7 +306,7 @@ is set.
 
 This is the same *shape* as the EA datasets above, with one deliberate difference. The
 `tools/doc-guard` tests that assert the policy against the workspace *skip* when it is
-unreachable, so an ordinary clone runs green with no configuration — and a skip prints to a stream
+unreachable, so `cargo test -p doc-guard` runs green in a clone without it, with no configuration — and a skip prints to a stream
 a passing test discards, so the skip alone is not the safety net.
 `doc_guard::tests::security_policy_is_provisioned` is; but unlike the EA gate it fires on **claimed**
 provisioning, not on absence. The EA datasets are public and fetchable, so failing on absence there
@@ -317,7 +317,9 @@ exists to prevent.
 A checkout claims the policy in exactly two ways: `$OXICRYPT_SECURITY_POLICY` is set, or the sibling
 clone directory is on disk. Either one with the document unreadable **fails**, because that is a
 maintainer's own checkout going quiet. Neither one passes with a note.
-`OXICRYPT_SECURITY_POLICY_OPTIONAL=1` withdraws the claim explicitly. The residual is stated rather
+`OXICRYPT_SECURITY_POLICY_OPTIONAL=1` withdraws the claim explicitly. One test outside
+`tools/doc-guard` reads the document too: `claim_table_matches_policy` of `oxicrypt-drbg` fails
+without it unless that variable is set. The residual is stated rather
 than hidden: deleting the clone directory outright silences the gate on the maintainer's machine.
 
 Two further guards have no EA analogue. `the_security_policy_is_not_in_the_public_tree` is the

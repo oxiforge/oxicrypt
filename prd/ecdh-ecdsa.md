@@ -69,7 +69,7 @@ This is the specification of the elliptic-curve family: ephemeral ECDH and ECDSA
 | Full validation, first step | `NIST.SP.800-56Ar3` 5.6.2.3.3 | "1. Verify that Q is not the identity element Ø." | The decoder refuses every encoding of the identity. |
 | Full validation, last step | `NIST.SP.800-56Ar3` 5.6.2.3.3 | "4. Compute nQ (using elliptic curve arithmetic), and verify that nQ = Ø." | The validator multiplies `Q` by `n` and refuses a result other than the identity. |
 | Validation stops at the first failure | `NIST.SP.800-56Ar3` 5.6.2.3.3 | "If any of the above verifications fail, immediately output an error indicator and … exit without further processing." | The four checks run in the printed order, and nothing is computed with a key that failed one. |
-| One use of an ephemeral key | `NIST.SP.800-56Ar3` 5.6.3.3 | "An ephemeral private key shall be used in exactly one key-establishment transaction. After its use, an ephemeral private key shall be destroyed as soon as possible." | The shared-secret call takes the private key away from the caller and destroys it on every path. The key cannot be copied, read or stored. |
+| One use of an ephemeral key | `NIST.SP.800-56Ar3` 5.6.3.3 | "An ephemeral private key shall be used in exactly one key-establishment transaction. After its use, an ephemeral private key shall be destroyed as soon as possible." | The shared-secret call takes the private key away from the caller and destroys it on every path. No function returns the key's bytes or accepts them, and its types implement neither `Copy` nor `Clone`. A `fork` copies the key with the rest of the process, and the library does not detect it, so one use holds for a caller that uses the key in one process only. |
 | An invalid peer key destroys the private key | `NIST.SP.800-56Ar3` 6.1.2.2 | "If assurance of public key validity cannot be obtained, destroy the ephemeral private key" | A refused peer key does not leave the private key usable for a second attempt. |
 | The primitive's failure | `NIST.SP.800-56Ar3` 5.7.1.2 | "2. If P = Ø, destroy all intermediate values used in the attempted computation of P, then output an error indicator, and exit this process without further processing." | An identity result is an error, and the point and scalar copies are wiped. |
 | The primitive's intermediates | `NIST.SP.800-56Ar3` 5.7.1.2 | "4. Destroy the results of all intermediate calculations used in the computation of Z (including P and z)." | The product point, its affine form and the field element are wiped on success as on failure. |
@@ -85,6 +85,7 @@ This is the specification of the elliptic-curve family: ephemeral ECDH and ECDSA
 | `k` is protected | `NIST.FIPS.186-5` 6.3 | "This secret number shall be protected from unauthorized disclosure and modification." | `k`, its inverse and the products that hold `d` are wiped before signing returns. |
 | A zero `r` or `s` | `NIST.FIPS.186-5` 6.4.1 | "Otherwise, if r = 0 or if s = 0, then go to Step 3." | Signing draws a new `k` for this cause alone. |
 | Range of `r` and `s` | `NIST.FIPS.186-5` 6.4.2 | "1. Verify that both r and s are integers in the interval [1, n − 1]. Output “reject” if verification fails." | Verification checks the range before the signature arithmetic. |
+| The ACVP answer for `r` or `s` out of range | `NIST.ACVP.draft-fussell-acvp-ecdsa` 9.4 | "Whether or not the signature verified" | This is the meaning of `testPassed`. The specification has no separate answer for a value out of range. FIPS 186-5 6.4.2 rejects such a signature, so the harness answers `testPassed: false`. |
 | An identity result | `NIST.FIPS.186-5` 6.4.2 | "Output “reject” if R1 is the identity element (the point at infinity)." | Verification refuses it as a failed signature. |
 | The verifier checks the key | `NIST.FIPS.186-5` 6.4.2 | "The validity of the public key Q should also be checked (see Appendix D.1 of SP 800-186 [5])." | Verification runs full validation on the public key first. |
 | Nothing but success is acceptance | `NIST.FIPS.186-5` 3.3 | "if a verification or assurance process fails, the digital signature shall be considered invalid." | An invalid key and a malformed signature share one code, a failed signature has another, and neither is a success. |
@@ -182,7 +183,7 @@ pub const KATS: &[KatEntry];
 
 ### The C interface
 
-Every function follows the order of checks of `prd/drbg.md`: pointers and lengths, then overlapping ranges; the module state; the profile for the algorithm and then for the DRBG; a handle inherited from another process; a handle in use; the inputs, then a DRBG that is too weak; the operation. Key handles follow `prd/aes.md`: a header with a kind and a magic number, `Internal = 255` when memory cannot be had, the module state read again before `*out` is written, and `wipe_and_free`. An ECDSA key is only read by the calls that use it, so its handle has no busy guard. The ECDH shared-secret call destroys its handle and needs exclusive use of it, as `_free` does. A key of this family is not built in place as an AES key is: the Rust constructor returns it, it is moved once into the handle's allocation, and the ECDH key is moved once out of it by the shared-secret call, after which the allocation is wiped. Outputs are staged and written by `write_all`, which reads the state again and zeroes what it had written when a copy is refused.
+Every function follows the order of checks of `prd/drbg.md`: pointers and lengths, then overlapping ranges; the module state; the profile for the algorithm and then for the DRBG; a handle inherited from another process; a handle in use; the inputs, then a DRBG that is too weak; the operation. Key handles follow `prd/aes.md`: a header with a kind and a magic number, `Internal = 255` when memory cannot be had, the module state read again before `*out` is written, and `wipe_and_free`. An ECDSA key is only read by the calls that use it, so its handle has no busy guard. The ECDH shared-secret call destroys its handle and needs exclusive use of it, as `_free` does. A key of this family is not built in place as an AES key is: the Rust constructor returns it, it is copied into the handle's allocation and the copy the constructor returned is wiped when it drops, and the shared-secret call, once its checks have passed, moves the ECDH key once out of the allocation; on every return of that call the allocation is wiped. Outputs are staged and written by `write_all`, which reads the state again and zeroes what it had written when a copy is refused.
 
 ```c
 int oxi_ecdh_p256_private_key_new_generate_rbg(OxiDrbg *drbg, uint8_t *public_key_out, OxiEcdhP256PrivateKey **out);
@@ -240,13 +241,13 @@ impl EcdsaP256PrivateKey {
 
 ## Failure paths
 
-"Untouched" is said of the caller's output buffers and of `*out`. An ECDH key handle that the shared-secret call has found to be one is destroyed on every row that call can reach, the first row included when the NULL is in another argument.
+"Untouched" is said of the caller's output buffers and of `*out`. An ECDH key handle that the shared-secret call has found to be one is destroyed on every row that call can reach, the first row included when the NULL is in another argument. One exception follows from that: on those rows the shared-secret call does not write its output buffer, but where the buffer overlaps `*key` or the handle, the bytes it shares with them change when `*key` becomes NULL and the handle is wiped and freed.
 
 | Failure | Caller's data | Result |
 |---|---|---|
 | NULL pointer where one is required | untouched | `NullPointer = 10` |
 | A key handle of another kind | untouched; the handle is left alone | `InvalidInput = 5` |
-| Message length above `SIZE_MAX / 2`, or overlapping ranges | untouched | `InvalidInput = 5` |
+| Message length above `SIZE_MAX / 2`, or overlapping ranges | untouched, with the exception above for an output of the shared-secret call that overlaps `*key` or the handle | `InvalidInput = 5` |
 | Module not operational | untouched | `NotOperational = 1` |
 | Profile does not admit the curve, or the DRBG | untouched | `AlgorithmRestricted = 6` |
 | DRBG handle inherited from another process | untouched | `InvalidInput = 5` |
@@ -277,14 +278,14 @@ impl EcdsaP256PrivateKey {
 | Sampler draws | at most 64 | a draw is rejected with probability below 2^−32 on P-256 and 2^−190 on P-384, so 64 rejections do not occur with a working generator | a failed generator ends the call |
 | Signing draws of `k` | at most 8 | a zero `r` or `s` has probability about 2^−255 per draw | arithmetic that has failed stops the module |
 | Message length, SHA-256 and SHA-384 | as `prd/hash-and-hmac.md` gives | the hash's own bound | the hash refuses, once |
-| Cost of `n·Q` | measured in the build that adds it | one multiplication by a public constant per validation | every ECDH call and every verification |
+| Cost of `n·Q` | a shared secret takes 259.54 µs on P-256 and 1.1065 ms on P-384, against 158.27 µs and 701.66 µs on the base commit of the build that adds it; a verification takes 461.88 µs and 1.8994 ms, against 337.00 µs and 1.4621 ms | one multiplication by a public constant per validation; the figures are of the whole operation, from the benches for shared secret and verification | every ECDH call and every verification |
 
 ## Platform behaviour relied on
 
 | Behaviour | Confirmed by |
 |---|---|
 | A wipe through `oxicrypt_zeroize` is not removed by the compiler | `prd/module.md`, and the tests of `oxicrypt-zeroize` |
-| Moving a value of a type that wipes on drop can leave a copy the wipe does not reach | stated limit of `oxicrypt/src/secret.rs`; inside the module, secrets are built in place and passed by reference, except a value a function hands to its caller (a key object, `Z`, a sampled scalar), which is moved once |
+| Moving a value of a type that wipes on drop can leave a copy the wipe does not reach | stated limit of `oxicrypt/src/secret.rs`; inside the module, secrets are built in place and passed by reference, except a value a function hands to its caller. ECDH copies a key object and `Z` into the answer, and the value they were copied from is wiped when it drops. An ECDSA key object and a sampled scalar are moved, which can leave such a copy |
 | `core::hint::black_box` asks the compiler to add no branch and guarantees none | `prd/module.md`; the timing tool measures the multiplication and the inversion on each release target that has a hosted runner |
 | The allocator returns NULL when memory cannot be had | `prd/aes.md`, the handle constructor |
 
@@ -299,7 +300,9 @@ impl EcdsaP256PrivateKey {
 | `generate_keypair_p256`, `generate_keypair_p384` | n/a | n/a | Y | N | Y | Y | N | N | Y | N | n/a | in scope |
 | `generate_keypair_p256_internal`, `generate_keypair_p384_internal` | n/a | n/a | n/a | N | Y | Y | N | N | N | N | n/a | in scope, removed |
 | `self_test`, `self_test_p384` (`oxicrypt-ecdh`) | n/a | n/a | n/a | n/a | n/a | n/a | N | n/a | Y | Y | n/a | in scope |
-| `corrupt_next_pk`, `disarm` (`oxicrypt-ecdh`, `oxicrypt-ecdsa`) | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | Y | Y | n/a | consistent, test-only |
+| `corrupt_next_pk`, `disarm` (`oxicrypt-ecdh`, `oxicrypt-ecdsa`) | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | out of scope: test seam, compiled only for the crate's own tests and under `fault-injection` |
+| `fail_own_key_validation`, `reject_draws`, `fail_after_shared_secret`, `fail_self_test`, `wiped_by` (`oxicrypt-ecdh`) | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | out of scope: test seam, compiled only for the crate's own tests and under `fault-injection` |
+| `fail_after_verification`, `fail_self_test` (`oxicrypt-ecdsa`) | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | out of scope: test seam, compiled only for the crate's own tests and under `fault-injection` |
 | `verify` (`p256_ecdsa`) | n/a | n/a | Y | N | N | n/a | Y | n/a | Y | N | n/a | in scope |
 | `verify` (`p384_ecdsa`) | n/a | n/a | Y | N | N | n/a | N | n/a | Y | N | n/a | in scope |
 | `generate` (`EcdsaP256PrivateKey`, `EcdsaP384PrivateKey`) | n/a | n/a | Y | N | Y | Y | N | Y | Y | N | n/a | in scope |
@@ -343,9 +346,9 @@ impl EcdsaP256PrivateKey {
 | Check | Target | What it shows | Disposition |
 |---|---|---|---|
 | `SAFETY` comments | `crates/oxicrypt-ffi/src/ecc.rs`, the `oxi_ecdh_*` and `oxi_ecdsa_*` functions of `lib.rs`, the `ecdh_*` and `ecdsa_*` wrappers of `oxicrypt/src/ops.rs`; `oxicrypt-ecdh` and `oxicrypt-ecdsa` hold no `unsafe` | every unsafe block states why its contract holds, and `clippy::undocumented_unsafe_blocks` reports none | in scope |
-| Kani | the pointer, length and overlap checks of every function of `ecc.rs` and of the two verification functions of `lib.rs`, through `slice_from_raw`, `staged_output` and `write_all`; the handle check of the two key types | no read or write outside the stated ranges for any pointer and any length up to `SIZE_MAX`; a handle of another kind is refused | in scope |
+| Kani | the pointer, length and overlap checks of every function of `ecc.rs`, through `span` and `accepted`; the pointer and length checks of the two verification functions of `lib.rs`, through `signed_message_ranges`; the writes of `write_all`; the handle check of the two key types | the checks accept no range outside the stated ones, for any pointer and any length up to `SIZE_MAX`; `write_all` writes only the bytes it is given, for three buffers of up to 16 bytes each; a handle of another kind is refused | in scope |
 | Fuzzing | `crates/oxicrypt-ffi/fuzz/fuzz_targets/ecc_handles.rs` (added by this feature), over every `oxi_ecdh_*` and `oxi_ecdsa_*` function | no crash, no out-of-bounds access, every return a documented code, an ECDH key unusable after its one call | in scope |
-| Miri | the unit tests of `oxicrypt-ecdsa` and `oxicrypt-ecdh`, and the `ecc` test module of `oxicrypt-ffi`; not the tests that start a child process for the error state | no undefined behaviour on the paths the tests run, the drop-and-wipe of every key type included | in scope |
+| Miri | the unit tests of `oxicrypt-ecdsa` and `oxicrypt-ecdh`, and the `ecc` test module of `oxicrypt-ffi`; not the tests and cases that `scripts/run-miri.sh` leaves out, because they end in the error state or because they cost too much under Miri. A test that runs makes fewer calls under Miri where its body says so, for the same cost | no undefined behaviour on the paths the tests run, the drop-and-wipe of every key type included | in scope |
 
 ## Comments
 
@@ -405,7 +408,7 @@ What breaks, in the release that carries the TLS build:
 - When `derive_public_key` refuses in C: from the signing build, not the TLS build. Its replacement is import followed by the handle's public-key function, and import arrives with the signing build. A release falls between the two builds, and a release does not refuse a function that has no replacement.
 - How a test observes a wipe: by a counter the wipe routine keeps under `fault-injection`. Both crates forbid `unsafe`, so a test cannot read storage after a drop. That the wipe writes zeros and is not removed by the compiler is the property `oxicrypt-zeroize` tests, which **Platform behaviour relied on** names.
 - The `n·Q` step: it is computed on both curves, and its cost is measured in the build. SEC 1 prints that the step can be skipped for cofactor 1; computing it is what SP 800-56A prints, and a reviewer does not have to accept an equivalence argument.
-- The ECDH private key: it stays in a key object that the shared-secret call consumes on every path, and `Z` is returned in a self-wiping type. That is the form in which one use and destruction after use do not depend on the caller. Keeping `Z` inside the module and handing it straight to a key derivation is a later step.
+- The ECDH private key: it stays in a key object that the shared-secret call consumes on every path, and `Z` is returned in a self-wiping type. That is the form in which one use and destruction after use do not depend on the caller within one process. After a `fork` the child holds a copy of a key that was not used, and the library does not detect it: using the key in one process only, and freeing the copy in the other, is the caller's to do. Keeping `Z` inside the module and handing it straight to a key derivation is a later step.
 - The ECDH claim: ephemeral only, as KAS-ECC-SSC. No ECDH key import, no CDH component and no full scheme, because TLS needs none of them and each would add static keys or a second claim.
 - Key pairs and their tests: no function reachable in the validated build returns a key pair without its consistency test. `sign_with_k` and the `_internal` functions are testing interfaces, and `p384_stub` is deleted, because each was a way round the test or round the module's own `k`. The means: the arithmetic and the sampler are private to one crate, which also holds the ECDH implementation, because Rust has no privacy between two crates.
 - `private_scalar` and `Clone`: both leave the ECDSA key types. `private_scalar` goes because a readable private key lets a signature key serve key establishment, and `Clone` because each copy is one more place the key lives. The harness, the benches and the playground generate ECDH keys with the ECDH service.
@@ -417,6 +420,7 @@ What breaks, in the release that carries the TLS build:
 - ECDH services: one per curve, because the IG counts key generation and validation as parts of the shared-secret computation.
 - `RbgOutputRejected = 35`: a new code for a sampler that has used all its draws, because no existing code fits. `EntropyUnavailable = 33` also promises the error state, `InvalidInput = 5` blames the caller's arguments, and `Internal = 255` also means memory that could not be had. The module stays operational, because the caller is told and can stop using that generator, and a failed DRBG has its own codes.
 - `private_scalar` as a testing interface: ACVP key generation reports `d`, so the accessor remains under `testing-interfaces`, which the validated library does not contain.
+- `corrupt_next_pk`, `disarm`, `fail_own_key_validation`, `reject_draws`, `fail_after_shared_secret`, `fail_self_test`, `wiped_by`, `fail_after_verification` (at merge): test seams, compiled only for the crate's own tests and under the `fault-injection` feature, and absent from a default build; they offer no service and take no part in the checks of this table.
 - `oxi_ecdh_p256_generate_keypair`, `oxi_ecdh_p256_compute_shared_secret`, `oxi_ecdsa_p256_sign_with_k` and their P-384 forms: they refuse until ABI 5 and are not left working, because a working one would keep static ECDH keys, exported private keys and a caller's `k` among the module's services. A C program that calls one still links and gets the refusal at run time.
 - The signing loop: it draws again only for a zero `r` or `s`, because a refusal by the hash or the generator is not cured by another draw.
 - RSA and Ed25519 import: they keep refusing a failed test without the error state, because those crates are outside this document's scope. Their own reviews settle it before the module is submitted.
@@ -431,11 +435,9 @@ What breaks, in the release that carries the TLS build:
 | # | Risk | Probe that settles it |
 |---|---|---|
 | R1 | Output of `Z` in plaintext needs two independent internal actions (ISO/IEC 19790 §7.9.5), and the Security Policy does not yet say which actions the module takes for any service that outputs a key. | The policy statement for the whole module, which **Out of scope** names; a laboratory's reading of it. |
-| R2 | The cost of `n·Q` on every ECDH call and verification is unmeasured. | The benches for shared secret and verification before and after, in the TLS build. |
 | R3 | The arithmetic types lose `Copy`. The constant-time result of the multiplication and the inversion was measured on the earlier types. | The timing tool's six elliptic-curve targets on each release target that has a hosted runner, in the TLS build. |
-| R4 | The ACVP specifications for ECDSA and KAS-ECC-SSC are not in the standards library, so how a signature-verification vector with an out-of-range `r` or `s` is to be answered rests on the harness as written. | Add both specifications to the library and read the harness registrations and the verdict mapping against them, before the TLS build changes the harness. |
-| R5 | The IG leaves open whether key generation by the sampler needs a vendor affirmation to SP 800-133 as a key-generation claim (IG D.H). | The CMVP's guidance on that claim, which is not held; a laboratory's reading. |
-| R6 | The CMVP's guidance on how a key agreement is annotated (the "KAS" guidance SP 800-140B points to) is not held. | Obtain it and read the policy rows against it. |
+| R5 | Key generation by the sampler needs a vendor-affirmed key-generation claim for SP 800-133 Rev. 2 §4 (IG D.H, `NIST.CMVP.CKG-guidance-SP800-140Br1`). Whether one entry serves every key pair the module generates from DRBG output is open. | A laboratory's reading of that guidance. |
+| R6 | The Security Policy's key-agreement rows may differ from the CMVP's guidance on how a key agreement is annotated (`NIST.CMVP.KAS-guidance-SP800-140Br1`). | Read the policy rows against it. |
 | R7 | A signature made with another hash for the curve cannot be verified. | Accepted by ruling; a TLS peer that offers only such a pairing fails the handshake. |
 
 ## Out of scope

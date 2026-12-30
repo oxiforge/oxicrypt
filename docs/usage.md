@@ -664,6 +664,11 @@ let z_bob = compute_shared_secret_3072(&bob_x, &alice_y)?;
 assert_eq!(z_alice, z_bob);
 ```
 
+The module checks that a peer's public key lies in [2, p − 2], the partial
+validation of SP 800-56A Rev. 3 §5.6.2.3.2, which is enough for an ephemeral
+key alone. Validate a static peer key in full (§5.6.2.3.1) before you pass
+it: the module does not.
+
 `Z` is the raw shared secret — feed it into a KDF such as the one-call
 HKDF, `HkdfSha384::derive` (SP 800-56C Rev. 2 §5.1), before using it as
 keying material. HKDF takes all 384 bytes. TLS 1.2 takes, as its

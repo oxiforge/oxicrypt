@@ -974,6 +974,11 @@ shared secret are all 384-byte big-endian values.
 | `generate_keypair_3072` | `(drbg: &mut HmacDrbgSha256) -> Result<([u8; KEY_BYTES], [u8; KEY_BYTES]), Error>` |
 | `compute_shared_secret_3072` | `(x_bytes: &[u8; KEY_BYTES], y_bytes: &[u8; KEY_BYTES]) -> Result<[u8; KEY_BYTES], Error>` |
 
+`compute_shared_secret_3072` checks that the peer's public key lies in
+[2, p − 2], the partial validation of SP 800-56A Rev. 3 §5.6.2.3.2, which is
+enough for an ephemeral key alone. Validate a static peer key in full
+(§5.6.2.3.1) before you pass it: the module does not.
+
 `generate_keypair_3072` returns `(private_key, public_key)` = `(x, y)`
 where `y = g^x mod p`. `compute_shared_secret_3072` computes
 `Z = y_B^{x_A} mod p` (the caller's private key `x`, the peer's public

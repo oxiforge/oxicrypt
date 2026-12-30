@@ -99,7 +99,7 @@ pub trait Rbg {
 
 pub enum RbgError {
     Uninstantiated, ReseedRequired, RequestTooLong,
-    EntropyUnavailable, NotOperational, Busy,
+    EntropyUnavailable, NotOperational, Busy, OutputRejected,
 }
 ```
 
@@ -107,7 +107,7 @@ pub enum RbgError {
 - `strength_bits` is 256 for HMAC_DRBG and Hash_DRBG, and the AES key length in bits for CTR_DRBG.
 - The trait is reserved to this workspace: it requires a marker trait that is hidden from the documentation and whose name says that an implementation outside the workspace is not approved. This stops an implementation written in good faith. It does not stop one that names the marker on purpose, and the compiler cannot: `oxicrypt-drbg` depends on the crates that draw through the trait, so the trait and its implementations cannot share a crate. The Security Policy covers that case by stating that a service fed by any other implementation is not approved. The nine DRBG types implement it, and so do `DrbgKind` behind the C handle and deterministic types used only by tests: under `cfg(test)`, under `fault-injection`, or in a crate's `tests/` directory. The `aes_gcm` example, which defines a counter that claims 256 bits because `oxicrypt-aes` cannot depend on `oxicrypt-drbg`, moves to `oxicrypt-drbg` and uses a real DRBG. `HmacAlg`, `HashAlg` and `CipherFactory`, the traits the DRBG types are built over, are fully sealed by a private supertrait, because every implementation is in `oxicrypt-drbg` itself.
 - `oxicrypt_drbg::rbg_error` maps every `DrbgError` to an `RbgError` with no wildcard arm: `Uninstantiated`, `ReseedRequired` and `RequestTooLong` to themselves; `Module(Error::Rbg(e))` to `e`; any other `Module` error to `NotOperational`; `InputTooLong`, `InvalidSeedLength` and `EntropyInputTooShort` to `RequestTooLong`. `fill` cannot cause the last three.
-- `Error::Rbg(e)` prints `random bit generator: ` followed by `uninstantiated`, `reseed required`, `request too long`, `entropy unavailable`, `not operational` or `busy`. `RbgError` prints the same words alone. `Error::RbgTooWeak` prints `random bit generator strength below the requirement`.
+- `Error::Rbg(e)` prints `random bit generator: ` followed by `uninstantiated`, `reseed required`, `request too long`, `entropy unavailable`, `not operational`, `busy` or `output rejected`. `RbgError` prints the same words alone. `Error::RbgTooWeak` prints `random bit generator strength below the requirement`.
 
 ### The DRBG types, in `oxicrypt-drbg`
 

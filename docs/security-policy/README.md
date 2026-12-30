@@ -39,9 +39,10 @@ requires no build tooling to read.
 ## For a provisioned checkout
 
 The tests in `tools/doc-guard` assert that the Security Policy's stated numerals still match the
-workspace as built. They resolve the document at runtime and **skip** when it is unreachable, so a
-clone without it runs green with no configuration at all — you do not need to set anything to build
-or test this repository. If you do have the document:
+workspace as built. They resolve the document at runtime and **skip** when it is unreachable, so
+`cargo test -p doc-guard` runs green in a clone without it, with no configuration at all. One test
+outside `tools/doc-guard` reads the document too, and needs the variable named below the table. If
+you do have the document:
 
 ```sh
 export OXICRYPT_SECURITY_POLICY=~/repos/oxicrypt-policy/security-policy.md
@@ -66,20 +67,23 @@ fires on a **claim**, not on absence:
 
 | Your situation | What happens |
 |---|---|
-| You do not have the policy | Passes, with a note. Nothing to configure. |
+| You do not have the policy | Passes, with a note. Nothing to configure for this gate. |
 | `$OXICRYPT_SECURITY_POLICY` is set but wrong | **Fails** — you named a path and it is not there |
 | The clone directory exists but the file does not | **Fails** — you have the clone, something is wrong |
 | You have it | Passes, and every guard asserts against it |
 
-If you want to silence it explicitly — a scripted environment, say — set
-`OXICRYPT_SECURITY_POLICY_OPTIONAL=1`. Nothing else in the workspace needs it: the guards it
-governs assert the *document's* prose, not the code's behaviour, and every claim about the module
-itself is tested independently of them.
+To withdraw the claim explicitly — in a scripted environment, say — set
+`OXICRYPT_SECURITY_POLICY_OPTIONAL=1`. It accepts a document that is absent; one that is present
+but cannot be read still fails. One test outside `tools/doc-guard` needs it in a clone
+without the document: `claim_table_matches_policy` of `oxicrypt-drbg` compares the crate's table of
+entropy claims with the policy's, and fails where the document is unreadable unless the variable is
+set. The guards the variable governs assert the *document's* prose, not the code's behaviour, and
+every claim about the module itself is tested independently of them.
 
 ## What is not checked without it
 
-For the record, so a green run is not read as more than it is. These skip when the policy is
-absent:
+For the record, so a green run is not read as more than it is. These are among the
+guards that skip when the policy is absent; `tools/doc-guard/src/lib.rs` holds the whole list:
 
 | Guard | What it asserts |
 |-------|-----------------|

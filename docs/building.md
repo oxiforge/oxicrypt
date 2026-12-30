@@ -117,14 +117,17 @@ The suite needs the toolchain, Python 3, Bash with awk and, on Linux, binutils.
   and the tests that every dataset was compared fail and name what is missing.
   `OXICRYPT_EA_DATA_OPTIONAL=1` turns those failures into warnings, and the run then proves nothing
   about parity with the reference implementation (see [`../CONTRIBUTING.md`](../CONTRIBUTING.md)).
-- **The Security Policy** is withheld, and the tests that read it skip where it is absent (see
-  [`security-policy/README.md`](security-policy/README.md)).
+- **The Security Policy** is withheld. The `doc-guard` tests that read it skip where it is absent.
+  `claim_table_matches_policy` of `oxicrypt-drbg` compares the crate's table of entropy claims with
+  the policy's, and fails where the document is absent unless `OXICRYPT_SECURITY_POLICY_OPTIONAL=1`
+  is set (see [`security-policy/README.md`](security-policy/README.md)).
 
 ```bash
 # The test suite. The three post-quantum crates run on their own: cargo unifies
 # a feature across a workspace build, so their compile_fail doctests pass only
-# per package.
-OXICRYPT_LIB_OPTIONAL=1 cargo test --workspace --exclude oxicrypt-ml-dsa --exclude oxicrypt-ml-kem --exclude oxicrypt-slh-dsa
+# per package. OXICRYPT_SECURITY_POLICY_OPTIONAL=1 is for a checkout without the
+# Security Policy: leave it out where the document is present.
+OXICRYPT_LIB_OPTIONAL=1 OXICRYPT_SECURITY_POLICY_OPTIONAL=1 cargo test --workspace --exclude oxicrypt-ml-dsa --exclude oxicrypt-ml-kem --exclude oxicrypt-slh-dsa
 cargo test -p oxicrypt-ml-dsa -p oxicrypt-ml-kem -p oxicrypt-slh-dsa
 cargo test -p oxicrypt-ml-dsa -p oxicrypt-ml-kem -p oxicrypt-slh-dsa --features testing-interfaces --tests
 
