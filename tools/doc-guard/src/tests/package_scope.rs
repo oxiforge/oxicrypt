@@ -367,8 +367,8 @@ fn package_scope_matches_the_manifests() {
             "oxicrypt-lms",
         ),
         (
-            "imageread zeroize + sha\n",
-            "imageread zeroize sha\n",
+            "imageread platform zeroize + sha\n",
+            "imageread platform zeroize sha\n",
             "oxicrypt-module",
         ),
         (
@@ -395,8 +395,8 @@ fn package_scope_matches_the_manifests() {
             "crates/oxicrypt-ecdsa/src/lib.rs",
         ),
         (
-            "imageread zeroize + sha\n",
-            "imageread zeroize sha\n",
+            "imageread platform zeroize + sha\n",
+            "imageread platform zeroize sha\n",
             "crates/oxicrypt-sha-accel/src/lib.rs",
         ),
         (

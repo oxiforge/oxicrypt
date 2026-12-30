@@ -588,7 +588,9 @@ const char *lama_manifest(void);
 - Call `oxi_init` from one thread before starting others. Concurrent
   first calls are also safe: one runs the self-tests, and the others
   wait for it to finish and return `Ok = 0` if it succeeded or
-  `NotOperational = 1` if it failed.
+  `NotOperational = 1` if it failed. In a child process forked while
+  another thread ran the self-tests, a call returns `NotOperational = 1`
+  at once, and the module in the child is in its error state.
 - Any number of threads may use one AES key handle at once, unless it is a
   TLS record key, `OxiAesTls13Key` or `OxiAesTls12Key`.
 - Calls on one `OxiHash`, `OxiHmac`, `OxiShake`, `OxiDrbg`,

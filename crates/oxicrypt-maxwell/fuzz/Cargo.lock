@@ -153,6 +153,14 @@ name = "oxicrypt-module"
 version = "0.28.0"
 dependencies = [
  "oxicrypt-imageread",
+ "oxicrypt-platform",
+ "oxicrypt-zeroize",
+]
+
+[[package]]
+name = "oxicrypt-platform"
+version = "0.28.0"
+dependencies = [
  "oxicrypt-zeroize",
 ]
 

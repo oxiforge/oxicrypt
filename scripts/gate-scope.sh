@@ -105,7 +105,7 @@ oxicrypt-lms             crates/oxicrypt-lms            module sha xof
 oxicrypt-maxwell         crates/oxicrypt-maxwell        hmac integrity module sha xof
 oxicrypt-ml-dsa          crates/oxicrypt-ml-dsa         module sha xof zeroize + drbg
 oxicrypt-ml-kem          crates/oxicrypt-ml-kem         module sha xof zeroize + drbg
-oxicrypt-module          crates/oxicrypt-module         imageread zeroize + sha
+oxicrypt-module          crates/oxicrypt-module         imageread platform zeroize + sha
 oxicrypt-platform        crates/oxicrypt-platform       zeroize
 oxicrypt-rsa             crates/oxicrypt-rsa            drbg module sha zeroize
 oxicrypt-sha-accel       crates/oxicrypt-sha-accel      zeroize
@@ -245,9 +245,9 @@ fi
 # with Cargo's own.
 miri_scope='
 base     aes-accel keccak-accel module platform sha-accel zeroize + imageread sha test-vectors
-sha      sha + imageread keccak-accel module sha-accel test-vectors zeroize
-hmac     hmac + imageread keccak-accel module sha sha-accel test-vectors zeroize
-xof      xof + imageread keccak-accel module sha sha-accel test-vectors zeroize
+sha      sha + imageread keccak-accel module platform sha-accel test-vectors zeroize
+hmac     hmac + imageread keccak-accel module platform sha sha-accel test-vectors zeroize
+xof      xof + imageread keccak-accel module platform sha sha-accel test-vectors zeroize
 aes      aes + aes-accel imageread module platform zeroize
 records  aes + aes-accel imageread module platform zeroize
 cmac     cmac + aes aes-accel imageread module platform zeroize
@@ -266,8 +266,8 @@ kani_scope='
 oxicrypt-aes     aes aes-accel imageread module platform zeroize
 oxicrypt-cmac    aes aes-accel cmac imageread module platform zeroize
 oxicrypt-ffi     aes aes-accel cmac drbg ecdh ecdsa entropy ffi hmac imageread integrity keccak-accel ml-dsa module platform rsa sha sha-accel test-vectors timer xof zeroize
-oxicrypt-module  imageread keccak-accel module sha sha-accel test-vectors zeroize
-oxicrypt-sha     imageread keccak-accel module sha sha-accel test-vectors zeroize
+oxicrypt-module  imageread keccak-accel module platform sha sha-accel test-vectors zeroize
+oxicrypt-sha     imageread keccak-accel module platform sha sha-accel test-vectors zeroize
 '
 fuzz_scope='
 aes_handles      aes aes-accel cmac drbg entropy ffi hmac imageread integrity integrity-sign keccak-accel ml-dsa module platform sha sha-accel test-vectors timer xof zeroize
@@ -276,7 +276,7 @@ ecc_handles      aes aes-accel drbg ecdh ecdsa entropy ffi hmac imageread integr
 hash_handles     aes aes-accel cmac drbg entropy ffi hmac imageread integrity integrity-sign keccak-accel ml-dsa module platform sha sha-accel test-vectors timer xof zeroize
 module_settings  aes aes-accel drbg entropy ffi hmac imageread integrity integrity-sign keccak-accel ml-dsa module platform sha sha-accel test-vectors timer xof zeroize
 rsa_handles      aes aes-accel drbg entropy ffi hmac imageread integrity integrity-sign keccak-accel ml-dsa module platform rsa sha sha-accel test-vectors timer xof zeroize
-estimators       hmac imageread integrity keccak-accel maxwell ml-dsa module sha sha-accel test-vectors xof zeroize
+estimators       hmac imageread integrity keccak-accel maxwell ml-dsa module platform sha sha-accel test-vectors xof zeroize
 '
 
 # The names of the lines of the list $1, separated by spaces: every one when

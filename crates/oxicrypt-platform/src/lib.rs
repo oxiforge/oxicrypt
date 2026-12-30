@@ -53,7 +53,8 @@
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-#[cfg(test)]
+// The bounded wait for a child sleeps and reads a clock.
+#[cfg(any(test, all(unix, feature = "fault-injection")))]
 extern crate std;
 
 mod process;

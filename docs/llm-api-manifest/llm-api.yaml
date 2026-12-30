@@ -61,7 +61,7 @@ state_machines:
       - name: Operational
         description: All KATs passed.
       - name: Error
-        description: A self-test failed or enter_error_state() was called; terminal, requires process restart.
+        description: A self-test failed, enter_error_state() was called, or an initializer was called in a child process forked while another thread ran the self-tests; terminal, requires process restart.
     transitions:
       - from: PowerOff
         to: SelfTest
@@ -75,6 +75,10 @@ state_machines:
         to: Error
         trigger: initialize_with_tests
         condition: Any KatEntry test fails.
+      - from: SelfTest
+        to: Error
+        trigger: initialize_with_tests
+        condition: Called in a child process forked while another thread ran the self-tests; the parent is not affected.
       - from: Operational
         to: Error
         trigger: enter_error_state
@@ -88,7 +92,10 @@ modules:
   - name: oxicrypt-module
     description: Module state machine, service indicator, and self-test runner; provides initialize_with_tests(), require_operational(), secret_eq() for comparing secret byte strings, and the shared Error type.
     no_std: true
-    depends_on: [oxicrypt-zeroize]
+    depends_on:
+      - oxicrypt-zeroize
+      - oxicrypt-imageread
+      - oxicrypt-platform
 
   - name: oxicrypt-sha
     description: SHA-2 and SHA-3 hash functions with one-shot and streaming APIs, SHA-1 for HMAC-SHA-1 only, plus a batched Sponge4 four-way Keccak sponge; with the module's acceleration setting on, which is not the default, SHA-256 and SHA-224 run on oxicrypt-sha-accel on x86_64 with SHA-NI, and Sponge4 on oxicrypt-keccak-accel on x86_64 with AVX2.
@@ -571,7 +578,7 @@ types:
       - name: AlreadyInitialized
         description: Initialisation was called on a module that is, or that another thread's running initialisation makes, Operational; nothing re-runs.
       - name: AlreadyFailed
-        description: Initialisation was called on a module whose initialisation failed (Error or IntegrityUnverified); terminal, no test re-runs and nothing resets until the process restarts.
+        description: Initialisation was called on a module whose initialisation failed (Error or IntegrityUnverified), or in a child process forked while another thread ran the self-tests, which puts the module there in Error; terminal, no test re-runs and nothing resets until the process restarts.
       - name: InvalidInput
         description: Caller supplied invalid parameters.
       - name: AlgorithmRestricted
@@ -3287,6 +3294,20 @@ types:
       - name: Child
         description: The new process.
 
+  - name: ChildEnd
+    module: oxicrypt-platform
+    kind: enum
+    description: How a child ended, as testing::wait_for_child_within saw it; available on Unix targets with the fault-injection feature or in the crate's own tests.
+    variants:
+      - name: Exited
+        description: The child exited with the code the variant holds, and has been reaped.
+      - name: Signaled
+        description: The signal the variant holds, not sent by the wait, ended the child, which has been reaped.
+      - name: TimedOut
+        description: The child was still running at the limit, and has been killed and reaped.
+      - name: NotAChild
+        description: "The id is not positive, or the system reports no such child of this process: it never was one, or something else reaped it."
+
 # ─────────────────────────────────────────────────────────────────────
 # Functions
 # ─────────────────────────────────────────────────────────────────────
@@ -3321,7 +3342,7 @@ functions:
         - name: AlreadyInitialized
           condition: Another call already brought the module to Operational, or brought it there while this call waited.
         - name: AlreadyFailed
-          condition: Another call's initialisation already failed, or failed while this call waited; the module stays in Error or IntegrityUnverified.
+          condition: Another call's initialisation already failed, or failed while this call waited, and the module stays in Error or IntegrityUnverified; or this process was forked while another thread ran the self-tests, and the module in it is in Error.
         - name: NotOperational
           condition: A conditional self-test latched Error while the power-up tests ran, or the call came from inside a self-test on the initialising thread (current SelfTest; nothing changes).
         - name: IntegrityNotAttested
@@ -3376,7 +3397,7 @@ functions:
         - name: AlreadyInitialized
           condition: Another call already brought the module to Operational, or brought it there while this call waited.
         - name: AlreadyFailed
-          condition: Another call's initialisation already failed, or failed while this call waited; the module stays in Error or IntegrityUnverified.
+          condition: Another call's initialisation already failed, or failed while this call waited, and the module stays in Error or IntegrityUnverified; or this process was forked while another thread ran the self-tests, and the module in it is in Error.
         - name: NotOperational
           condition: A conditional self-test latched Error while the power-up tests ran, or the call came from inside a self-test on the initialising thread (current SelfTest; nothing changes).
         - name: IntegrityNotAttested
@@ -3417,7 +3438,7 @@ functions:
         - name: AlreadyInitialized
           condition: Another call already brought the module to Operational, or brought it there while this call waited; its profile and setting stay.
         - name: AlreadyFailed
-          condition: Another call's initialisation already failed, or failed while this call waited; the module stays in Error or IntegrityUnverified.
+          condition: Another call's initialisation already failed, or failed while this call waited, and the module stays in Error or IntegrityUnverified; or this process was forked while another thread ran the self-tests, and the module in it is in Error.
         - name: NotOperational
           condition: A conditional self-test latched Error while the power-up tests ran, or the call came from inside a self-test on the initialising thread (current SelfTest; nothing changes).
         - name: IntegrityNotAttested
@@ -10479,7 +10500,7 @@ functions:
 
   - name: testing::fork_for_test
     module: oxicrypt-platform
-    description: Fork the calling process; the child runs only the forking thread and should end with std::process::exit; Unix only, available with the fault-injection feature or in the crate's own tests.
+    description: Fork the calling process; the child runs only the forking thread and should end with std::process::exit, or with testing::exit_child_now when the process has other threads; Unix only, available with the fault-injection feature or in the crate's own tests.
     signature: 'pub fn fork_for_test() -> ForkResult'
     returns:
       type: 'ForkResult'
@@ -10502,6 +10523,46 @@ functions:
     returns:
       type: 'i32'
       description: The child's exit code, or -1 when child is not positive, the wait fails or the child did not exit normally.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: false
+
+  - name: testing::wait_for_child_within
+    module: oxicrypt-platform
+    description: Wait at most a limit for a forked child to end, then kill it with SIGKILL and reap it; the process must not ignore SIGCHLD or set SA_NOCLDWAIT for it, and nothing else may wait for that child; Unix only, available with the fault-injection feature or in the crate's own tests.
+    signature: 'pub fn wait_for_child_within(child: i32, limit: std::time::Duration) -> ChildEnd'
+    parameters:
+      - name: child
+        type: 'i32'
+        direction: in
+        description: Process id of the child to wait for.
+      - name: limit
+        type: 'std::time::Duration'
+        direction: in
+        description: How long the child may run before it is killed.
+    returns:
+      type: 'ChildEnd'
+      description: How the child ended, or NotAChild when there is no such child.
+    thread_safety: thread-safe
+    security:
+      constant_time: true
+      handles_secrets: false
+      fips_approved: false
+
+  - name: testing::exit_child_now
+    module: oxicrypt-platform
+    description: End the calling process at once, running no exit handler and no destructor, for a forked child of a process with several threads; Unix only, available with the fault-injection feature or in the crate's own tests.
+    signature: 'pub fn exit_child_now(code: i32) -> !'
+    parameters:
+      - name: code
+        type: 'i32'
+        direction: in
+        description: The exit code.
+    returns:
+      type: '!'
+      description: Does not return.
     thread_safety: thread-safe
     security:
       constant_time: true
@@ -15689,7 +15750,7 @@ functions:
         - name: SelfTestFailed
           condition: A power-up self-test of this call failed, the integrity test included.
         - name: NotOperational
-          condition: "The module is in its error state: an earlier or concurrent initialisation failed, or a conditional self-test or the entropy source has."
+          condition: "The module is in its error state: an earlier or concurrent initialisation failed, or a conditional self-test or the entropy source has, or this process was forked while another thread ran the self-tests."
     preconditions: []
     postconditions:
       - description: Module is in Operational state with the profile of the first successful initialisation (on Ok).
@@ -15720,7 +15781,7 @@ functions:
         - name: SelfTestFailed
           condition: A power-up self-test of this call failed, the integrity test included.
         - name: NotOperational
-          condition: "The module is in its error state: an earlier or concurrent initialisation failed, or a conditional self-test or the entropy source has."
+          condition: "The module is in its error state: an earlier or concurrent initialisation failed, or a conditional self-test or the entropy source has, or this process was forked while another thread ran the self-tests."
     preconditions: []
     postconditions:
       - description: Module is in Operational state with the profile and setting of the first successful initialisation (on Ok).
@@ -31748,7 +31809,7 @@ functions:
         - name: SelfTestFailed
           condition: "The library's power-up self-tests failed."
         - name: NotOperational
-          condition: "The library is in its error state: an earlier or concurrent initialisation failed, or a conditional self-test or the entropy source has."
+          condition: "The library is in its error state: an earlier or concurrent initialisation failed, or a conditional self-test or the entropy source has, or this process was forked while another thread ran the self-tests."
         - name: InvalidInput
           condition: "The profile code is unknown to the library."
         - name: KeyFingerprint
@@ -31778,7 +31839,7 @@ functions:
         - name: SelfTestFailed
           condition: "The library's power-up self-tests failed."
         - name: NotOperational
-          condition: "The library is in its error state: an earlier or concurrent initialisation failed, or a conditional self-test or the entropy source has."
+          condition: "The library is in its error state: an earlier or concurrent initialisation failed, or a conditional self-test or the entropy source has, or this process was forked while another thread ran the self-tests."
         - name: InvalidInput
           condition: "The profile code is unknown to the library."
         - name: ProfileMismatch

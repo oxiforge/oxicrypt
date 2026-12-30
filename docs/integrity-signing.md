@@ -229,7 +229,7 @@ id from `oxicrypt-integrity-sign --show`.
 
 ## What you must depend on
 
-Depending on `oxicrypt-integrity` pulls these crates, nine including itself:
+Depending on `oxicrypt-integrity` pulls these crates, twelve including itself:
 
 ```
 oxicrypt-integrity
@@ -241,12 +241,13 @@ oxicrypt-integrity
 └── oxicrypt-module
 ```
 
-with `oxicrypt-zeroize` and `oxicrypt-test-vectors` beneath them. The algorithm
+with `oxicrypt-platform`, `oxicrypt-sha-accel`, `oxicrypt-keccak-accel`,
+`oxicrypt-zeroize` and `oxicrypt-test-vectors` beneath them. The algorithm
 crates you actually use are separate and additional.
 
 How much that adds depends on what you already took: an ML-DSA build already
 has all but `oxicrypt-integrity` and `oxicrypt-hmac`, while a minimal AES-only
-build goes from 4 crates to 10.
+build goes from 6 crates to 14.
 
 ## Assemble, initialize, build, sign, verify
 

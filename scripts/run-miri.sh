@@ -62,12 +62,19 @@ part_base() {
   # Every unit test of oxicrypt-platform, including those marked
   # `cfg_attr(miri, ignore)`, which the skips below name. Skipped, each
   # of which runs in the test job:
-  # - `tests::spincell_rebuilds_in_forked_child` and
-  #   `tests::spincell_child_wipes_parent_contents` fork the process,
+  # - `tests::spincell_rebuilds_in_forked_child`,
+  #   `tests::spincell_child_wipes_parent_contents`,
+  #   `tests::exit_child_now_runs_no_exit_handler` and the four
+  #   `tests::bounded_wait_` tests that wait for a child fork the process,
   #   which Miri cannot do.
   run -p oxicrypt-platform --features fault-injection --lib --run-ignored all -E "$(skip_exact \
     tests::spincell_rebuilds_in_forked_child \
-    tests::spincell_child_wipes_parent_contents)"
+    tests::spincell_child_wipes_parent_contents \
+    tests::bounded_wait_reports_the_exit_code \
+    tests::bounded_wait_kills_and_reaps_at_the_limit \
+    tests::bounded_wait_reports_a_signal_it_did_not_send \
+    tests::bounded_wait_reports_a_sigkill_it_did_not_send \
+    tests::exit_child_now_runs_no_exit_handler)"
   # Every unit test of oxicrypt-zeroize.
   run -p oxicrypt-zeroize --lib
   # The unit tests of the acceleration setting, of the implementation

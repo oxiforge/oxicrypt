@@ -989,11 +989,16 @@ int oxi_abi_version(void);
  returns [`OxiResult::Ok`] while the module is operational, and
  [`OxiResult::NotOperational`] once it is in its error state, which is
  terminal until the process restarts. A call made while another is
- running the self-tests waits for them, then does the same. The active
- profile is the one the first successful call selected; a later call
- passing a *different* profile selector is accepted and the
- *original* profile remains active. Callers that need to verify which
- profile is in effect must call [`oxi_active_profile`] after
+ running the self-tests waits for them, then does the same. A call in a
+ child process forked while another thread ran the self-tests does not
+ wait: it returns [`OxiResult::NotOperational`] at once, and the module
+ in the child is in its error state. The child is recognised by its
+ process id: one that has the id of the process that began the self-tests,
+ as in another process-id namespace, is not recognised, and the call may
+ not return. The active profile is the one the first successful call
+ selected; a later call passing a *different* profile selector is
+ accepted and the *original* profile remains active. Callers that need to
+ verify which profile is in effect must call [`oxi_active_profile`] after
  `oxi_init` returns.
 
  This is [`oxi_init_accel`] with the acceleration setting 0, off. A
@@ -1010,7 +1015,8 @@ int oxi_abi_version(void);
  - [`OxiResult::NotOperational`] — the module is in its error state: an
    earlier or concurrent initialisation failed, or a conditional
    self-test or the entropy source has, whether before this call or
-   while it ran the self-tests.
+   while it ran the self-tests, or this process was forked while another
+   thread ran them.
 
  # Safety
 
@@ -1041,7 +1047,9 @@ int oxi_init(int profile);
 
  The module state decides the rest. A call that finds the module
  operational or in its error state runs no self-test, and one made while
- another is running the self-tests waits for them and runs none:
+ another is running the self-tests waits for them and runs none. A call in
+ a child process forked while another thread ran the self-tests does not
+ wait and runs none:
  - [`OxiResult::Ok`] — the module is operational, through this call or an
    earlier or concurrent one.
  - [`OxiResult::SelfTestFailed`] — a self-test this call ran failed, which
@@ -1049,7 +1057,8 @@ int oxi_init(int profile);
  - [`OxiResult::NotOperational`] — the module is in its error state: an
    earlier or concurrent initialisation failed, or a conditional
    self-test or the entropy source has, whether before this call or
-   while it ran the self-tests.
+   while it ran the self-tests, or this process was forked while another
+   thread ran them.
 
  # Safety
 

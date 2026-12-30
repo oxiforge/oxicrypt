@@ -26,7 +26,9 @@
 //!
 //! An empty integrity group moves `SelfTest` to the terminal
 //! `IntegrityUnverified` state instead of `Error`: the module was never
-//! checked, rather than checked and found wrong.
+//! checked, rather than checked and found wrong. An initialiser called in
+//! a child process forked while another thread ran the self-tests moves
+//! `SelfTest` to `Error` in the child.
 //!
 //! # What this crate ships
 //!
@@ -186,6 +188,12 @@
 //! word, so they do not observe the transient phase, and then receive
 //! [`Error::AlreadyInitialized`] or [`Error::AlreadyFailed`]. A self-test
 //! that unwinds out of initialisation leaves the module in `Error`.
+//!
+//! In a child process forked while another thread ran the self-tests, that
+//! thread does not exist. An initialiser called there does not wait for
+//! it: the call moves the module in the child to `Error` and returns
+//! [`Error::AlreadyFailed`]. The parent is not affected. The process id
+//! that tells the two apart comes from `oxicrypt-platform`.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -216,9 +224,10 @@ pub enum State {
     /// available.
     Operational = 2,
     /// A self-test has failed (either a power-up KAT or a conditional
-    /// test). This state is **terminal** within a process. Entering it
-    /// zeroizes nothing; every service then refuses output, and ending
-    /// the containing process is the recovery.
+    /// test), or an initialiser was called in a child process forked while
+    /// another thread ran the self-tests. This state is **terminal**
+    /// within a process. Entering it zeroizes nothing; every service then
+    /// refuses output, and ending the containing process is the recovery.
     Error = 3,
     /// Initialisation was given an empty `integrity` list, so no self-test
     /// ran and the module was not checked against its integrity signature.
@@ -342,6 +351,38 @@ fn os_thread_id() -> Option<u64> {
 )))]
 fn os_thread_id() -> Option<u64> {
     None
+}
+
+/// The process id that the last initializer to find the module in
+/// `PowerOff` read, or 0 before any did. [`already_left_power_off`]
+/// compares it.
+static INITIALIZING_PROCESS: AtomicU64 = AtomicU64::new(0);
+
+/// The calling process's id.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    windows
+))]
+fn process_id() -> u64 {
+    #[cfg(test)]
+    tests::before_process_id();
+    oxicrypt_platform::process_id()
+}
+
+/// No process id on this target. No thread can own `SelfTest` here, so
+/// there is no owner whose process could differ.
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    windows
+)))]
+fn process_id() -> u64 {
+    0
 }
 
 /// Returns the current module state.
@@ -613,7 +654,9 @@ pub enum Error {
     /// on a module whose initialisation has already failed, so that it is
     /// in `Error` or `IntegrityUnverified`, including when the
     /// initialisation another thread was running fails while this call
-    /// waits. A failed initialisation is terminal: no self-test is
+    /// waits. Also returned in a child process forked while another thread
+    /// ran the self-tests, where the call puts the module in `Error`. A
+    /// failed initialisation is terminal: no self-test is
     /// re-run, nothing resets the state, and only a process restart
     /// starts the module again.
     AlreadyFailed,
@@ -885,10 +928,18 @@ pub struct KatEntry {
 /// caller that does not win waits for the winner's outcome and receives
 /// [`Error::AlreadyInitialized`] if it succeeded or [`Error::AlreadyFailed`]
 /// if it failed. A call on a module that has already left `PowerOff` runs
-/// no test and changes nothing: initialisation happens once per process,
-/// and a failed one is terminal until the process restarts. A call made
-/// from inside a self-test, on the thread running them, returns
+/// no test and, except in the forked child described below, changes
+/// nothing: initialisation happens once per process, and a failed one is
+/// terminal until the process restarts. A call made from inside a
+/// self-test, on the thread running them, returns
 /// [`Error::NotOperational`] naming `SelfTest`.
+///
+/// In a child process forked while another thread ran the self-tests, a
+/// call does not wait: it returns [`Error::AlreadyFailed`] at once and
+/// leaves the module in the child in `Error`. The parent's initialisation
+/// is not affected. The child is recognised by its process id: one that has
+/// the id of the process that began the self-tests, as in another process-id
+/// namespace, is not recognised, and the call may not return.
 ///
 /// On a platform that gives the calling thread no id the module can
 /// record, the winning call latches `Error` and returns
@@ -925,6 +976,10 @@ pub fn initialize_with_tests(integrity: &[KatEntry], tests: &[KatEntry]) -> Resu
 /// that word to a failed state, including an unwinding test, through
 /// [`UnwindToError`]; none of them overwrites an `Error` that a
 /// conditional self-test latched meanwhile.
+///
+/// A call that finds another thread's `SelfTest` waits for its outcome,
+/// except in a child process forked while that thread ran the self-tests:
+/// see [`already_left_power_off`].
 fn initialize(
     integrity: &[KatEntry],
     tests: &[KatEntry],
@@ -947,11 +1002,21 @@ fn initialize_as(
     // lifetime succeeds. A caller with no thread id to record cannot own
     // the phase, so on a platform without one the claim latches `Error`.
     let claim = owner.map_or(ERROR, self_test_word);
+    // The id is read before the state: read after it, a fork between the
+    // two would let the child store its own id over that of the process
+    // whose thread owns `SelfTest`, and then wait for that thread. It is
+    // stored before the claim, so a caller that sees `SelfTest` sees it.
+    let process = process_id();
+    if STATE.load(Ordering::Acquire) == POWER_OFF {
+        INITIALIZING_PROCESS.store(process, Ordering::Release);
+    }
     if let Err(observed) =
         STATE.compare_exchange(POWER_OFF, claim, Ordering::AcqRel, Ordering::Acquire)
     {
         return Err(already_left_power_off(observed, claim));
     }
+    #[cfg(test)]
+    tests::after_the_claim();
     if owner.is_none() {
         return Err(Error::SelfTestFailed {
             test: THREAD_ID_CHECK,
@@ -1005,13 +1070,12 @@ fn initialize_as(
     Ok(())
 }
 
-/// Moves `claim`, this call's `SelfTest` word, to the failed state `to`.
+/// Moves `claim`, a `SelfTest` word, to the failed state `to`.
 ///
 /// Conditional on the claim still standing, so it never overwrites an
 /// `Error` latched by [`enter_error_state`] in the meantime.
 fn settle(claim: u64, to: u64) {
-    // A failed exchange means the word is already `Error`, which is the
-    // outcome this call wants.
+    // A failed exchange leaves the state that replaced the claim.
     let _ = STATE.compare_exchange(claim, to, Ordering::AcqRel, Ordering::Acquire);
 }
 
@@ -1022,12 +1086,42 @@ fn settle(claim: u64, to: u64) {
 /// `initialize` on the owning thread is answered at once, rather than
 /// waiting on itself, with `NotOperational` naming `SelfTest`: the module
 /// is not ready, and the call changes nothing.
+///
+/// In a child process forked while another thread ran the self-tests, that
+/// thread does not exist and no outcome would come, so the call moves the
+/// module in the child to `Error`, puts the profile and the acceleration
+/// setting back to their defaults and reports `AlreadyFailed`. The child is
+/// recognised by its process id, compared on every turn of the wait, so
+/// that a call already waiting when a signal handler on its thread forks
+/// ends in the child too. The comparison comes before that of the claim,
+/// because a thread of the child can have the owner's thread id. It
+/// compares process ids only, so a descendant that reuses a parent's
+/// process id after the parent exited, or a child in another process-id
+/// namespace that has its parent's id, is not recognised, and its call may
+/// not return. Windows has no `fork`: a new process there starts with the
+/// module in `PowerOff` and takes no state from another, so the ids do not
+/// differ.
 fn already_left_power_off(mut observed: u64, claim: u64) -> Error {
     #[cfg(test)]
     if decode(observed) == State::SelfTest && observed != claim {
         WAITING_LOSERS.fetch_add(1, Ordering::AcqRel);
     }
-    while decode(observed) == State::SelfTest && observed != claim {
+    while decode(observed) == State::SelfTest {
+        if INITIALIZING_PROCESS.load(Ordering::Acquire) != process_id() {
+            settle(observed, ERROR);
+            observed = STATE.load(Ordering::Acquire);
+            // Only in `Error`, which is terminal: a store made before the
+            // transition, or after it failed, could replace the profile of
+            // a module that is operational.
+            if decode(observed) == State::Error {
+                PROFILE.store(AlgorithmProfile::Unrestricted as u8, Ordering::Release);
+                ACCELERATION.store(Acceleration::Off as u8, Ordering::Release);
+            }
+            break;
+        }
+        if observed == claim {
+            break;
+        }
         core::hint::spin_loop();
         observed = STATE.load(Ordering::Acquire);
     }
@@ -1040,8 +1134,9 @@ fn already_left_power_off(mut observed: u64, claim: u64) -> Error {
     }
 }
 
-/// How many calls have entered the wait in [`already_left_power_off`], so a
-/// test can observe a loser waiting rather than infer it from timing.
+/// How many calls have found the `SelfTest` of another thread in
+/// [`already_left_power_off`], so a test can observe a loser waiting rather
+/// than infer it from timing.
 #[cfg(test)]
 static WAITING_LOSERS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
@@ -1175,8 +1270,9 @@ impl fmt::Display for AlgorithmProfile {
 
 /// Global algorithm profile. Written by the initialising call that wins the
 /// `PowerOff -> SelfTest` transition, once its self-tests pass, and reset to
-/// the default if that call then fails to reach `Operational`; read by
-/// [`require_allowed`] and [`active_profile`].
+/// the default if that call then fails to reach `Operational`, or by an
+/// initialiser that [`already_left_power_off`] fails in a forked child; read
+/// by [`require_allowed`] and [`active_profile`].
 static PROFILE: AtomicU8 = AtomicU8::new(AlgorithmProfile::Unrestricted as u8);
 
 /// Returns the active algorithm profile.
@@ -1199,7 +1295,9 @@ pub fn active_profile() -> AlgorithmProfile {
 /// races the winner, leaves the active profile unchanged and returns
 /// [`Error::AlreadyInitialized`] when the winner succeeded, or
 /// [`Error::AlreadyFailed`] when it failed, as [`initialize_with_tests`]
-/// describes.
+/// describes. In a child process forked while another thread ran the
+/// self-tests, the call fails and the profile is
+/// [`AlgorithmProfile::Unrestricted`].
 ///
 /// [`initialize_with_tests`] is this function with
 /// [`AlgorithmProfile::Unrestricted`].
@@ -1298,7 +1396,8 @@ pub fn acceleration() -> Acceleration {
 ///   the self-tests finished.
 /// - [`Error::AlreadyInitialized`] — an earlier or concurrent call
 ///   succeeded.
-/// - [`Error::AlreadyFailed`] — an earlier or concurrent call failed.
+/// - [`Error::AlreadyFailed`] — an earlier or concurrent call failed, or
+///   this process was forked while another thread ran the self-tests.
 ///
 /// # Examples
 ///
@@ -2560,6 +2659,7 @@ mod tests {
     use alloc::vec::Vec;
     use core::ffi::CStr;
     use core::sync::atomic::Ordering;
+    use oxicrypt_platform::testing::set_process_id_override;
 
     /// Stands in for the pre-operational integrity test.
     ///
@@ -2844,6 +2944,401 @@ mod tests {
         );
         assert_eq!(loser.join().unwrap(), Err(Error::AlreadyFailed));
         assert_eq!(state(), State::Error);
+    }
+
+    /// How long the parent waits for a forked child to reach the
+    /// initializer, and then for the initializer to return. The child does
+    /// microseconds of work, so ten seconds is met on a loaded machine, and
+    /// both waits together stay below the 30 seconds [`wait_until`] gives
+    /// the thread held in its self-test.
+    #[cfg(unix)]
+    const CHILD_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// The exit code of a child that could not write to the pipe.
+    #[cfg(unix)]
+    const CHILD_COULD_NOT_REPORT: i32 = 200;
+
+    /// The exit code of a child in which a self-test ran.
+    #[cfg(unix)]
+    const CHILD_RAN_A_SELF_TEST: i32 = 201;
+
+    /// The exit code that carries what an initializer returned (the tens)
+    /// and the module state after it (the units). A child adds
+    /// [`CHILD_KEPT_A_SETTING`] to it.
+    #[cfg(unix)]
+    fn child_code(result: Result<(), Error>, after: State) -> i32 {
+        let returned: i32 = match result {
+            Ok(()) => 1,
+            Err(Error::AlreadyInitialized) => 2,
+            Err(Error::AlreadyFailed) => 3,
+            Err(Error::NotOperational { .. }) => 4,
+            Err(Error::SelfTestFailed { .. }) => 5,
+            Err(_) => 6,
+        };
+        returned.wrapping_mul(10).wrapping_add(after as i32)
+    }
+
+    /// Added to the exit code of a child whose profile or acceleration
+    /// setting is not the default after the call.
+    #[cfg(unix)]
+    const CHILD_KEPT_A_SETTING: i32 = 100;
+
+    /// An initializer call made in a forked child, which has been reaped.
+    #[cfg(unix)]
+    struct ForkedCall {
+        /// The child's process id, or -1 when the fork failed.
+        child: i32,
+        /// The child said that it was about to make the call.
+        reached: bool,
+        /// How the child ended.
+        end: oxicrypt_platform::testing::ChildEnd,
+    }
+
+    /// Forks from the calling thread and calls an initializer in the child.
+    /// Nothing in the parent between the fork and the wait can unwind.
+    ///
+    /// Only the calling thread exists in the child, so the child takes no
+    /// lock, allocates nothing and leaves by an immediate exit.
+    #[cfg(unix)]
+    fn initializer_in_a_forked_child() -> ForkedCall {
+        use oxicrypt_platform::testing::{
+            ForkResult, exit_child_now, fork_for_test, wait_for_child_within,
+        };
+        use std::io::{Read, Write};
+
+        let (mut reader, mut writer) = std::io::pipe().unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            if reader.read_exact(&mut [0_u8; 1]).is_ok() {
+                let _ = tell.send(());
+            }
+        });
+        let child = match fork_for_test() {
+            ForkResult::Child => {
+                if !matches!(writer.write(&[1]), Ok(1)) {
+                    exit_child_now(CHILD_COULD_NOT_REPORT);
+                }
+                let result = initialize_with_tests(
+                    &[KatEntry {
+                        name: "must not run in the child",
+                        run: || exit_child_now(CHILD_RAN_A_SELF_TEST),
+                    }],
+                    &[],
+                );
+                let kept = active_profile() != AlgorithmProfile::Unrestricted
+                    || acceleration() != Acceleration::Off;
+                let kept = if kept { CHILD_KEPT_A_SETTING } else { 0 };
+                exit_child_now(child_code(result, state()).wrapping_add(kept));
+            }
+            ForkResult::Parent { child } => child,
+        };
+        drop(writer);
+        let reached = told.recv_timeout(CHILD_LIMIT).is_ok();
+        let end = wait_for_child_within(child, CHILD_LIMIT);
+        ForkedCall {
+            child,
+            reached,
+            end,
+        }
+    }
+
+    #[cfg(unix)]
+    impl ForkedCall {
+        /// Requires that the call returned `result` and left the child in
+        /// `after` with the default profile and acceleration setting, and
+        /// that no self-test ran there.
+        fn assert_returned(&self, result: Result<(), Error>, after: State) {
+            use oxicrypt_platform::testing::ChildEnd;
+
+            let Self {
+                child,
+                reached,
+                end,
+            } = *self;
+            assert!(child > 0, "fork failed");
+            assert!(
+                reached,
+                "broken test: child {child} ended as {end:?} without reaching the initializer"
+            );
+            assert_ne!(
+                end,
+                ChildEnd::TimedOut,
+                "child {child} reached the initializer, which did not return within {CHILD_LIMIT:?}"
+            );
+            assert_eq!(
+                end,
+                ChildEnd::Exited(child_code(result, after)),
+                "child {child}: see `child_code` for the meaning of the exit code"
+            );
+        }
+    }
+
+    /// Set once the winner of [`held_winner`] is inside its self-test.
+    static WINNER_HELD: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    /// Lets that self-test pass.
+    static RELEASE_WINNER: core::sync::atomic::AtomicBool =
+        core::sync::atomic::AtomicBool::new(false);
+
+    /// [`held_winner_with`] the default profile and acceleration setting.
+    fn held_winner() -> std::thread::JoinHandle<Result<(), Error>> {
+        held_winner_with(AlgorithmProfile::Unrestricted, Acceleration::Off)
+    }
+
+    /// Starts an initialization on another thread and returns once that
+    /// thread is inside a self-test, which passes when [`RELEASE_WINNER`] is
+    /// set.
+    fn held_winner_with(
+        profile: AlgorithmProfile,
+        acceleration: Acceleration,
+    ) -> std::thread::JoinHandle<Result<(), Error>> {
+        WINNER_HELD.store(false, Ordering::Release);
+        RELEASE_WINNER.store(false, Ordering::Release);
+        let winner = std::thread::spawn(move || {
+            let tests = [KatEntry {
+                name: "is held, then passes",
+                run: || {
+                    WINNER_HELD.store(true, Ordering::Release);
+                    wait_until("the release of the winner", || {
+                        RELEASE_WINNER.load(Ordering::Acquire)
+                    });
+                    Ok(())
+                },
+            }];
+            initialize_with(UNSIGNED_TEST_BINARY, &tests, profile, acceleration)
+        });
+        wait_until("the winner to be held", || {
+            WINNER_HELD.load(Ordering::Acquire)
+        });
+        winner
+    }
+
+    /// An initializer called in a child forked while another thread runs the
+    /// self-tests fails at once and leaves the child in `Error`, and the
+    /// parent's initialization succeeds. A child forked afterwards is
+    /// `Operational` as its parent. Neither child runs a self-test.
+    #[cfg(unix)]
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri does not fork")]
+    fn initializer_in_a_child_forked_during_self_test_fails_at_once() {
+        let _guard = reset_for_test();
+        let winner = held_winner();
+        let during = initializer_in_a_forked_child();
+        let parent_during = state();
+        RELEASE_WINNER.store(true, Ordering::Release);
+
+        assert_eq!(parent_during, State::SelfTest);
+        assert_eq!(winner.join().unwrap(), Ok(()));
+        assert_eq!(state(), State::Operational);
+        initializer_in_a_forked_child()
+            .assert_returned(Err(Error::AlreadyInitialized), State::Operational);
+
+        during.assert_returned(Err(Error::AlreadyFailed), State::Error);
+    }
+
+    /// Stores the word of a `SelfTest` that the calling thread owns.
+    fn own_the_self_test() {
+        super::STATE.store(
+            super::caller_owner_id().map_or(super::POWER_OFF, super::self_test_word),
+            Ordering::Release,
+        );
+    }
+
+    /// An initializer called in a child forked after the winner stored its
+    /// profile and setting, and before its last transition, leaves the child
+    /// in `Error` with the defaults. The parent stores the statics as the
+    /// winner does to build that state, because no self-test runs between
+    /// those steps to hold a thread there.
+    #[cfg(unix)]
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri does not fork")]
+    fn initializer_in_a_child_forked_before_the_last_transition_restores_the_defaults() {
+        let _guard = reset_for_test();
+        super::INITIALIZING_PROCESS.store(super::process_id(), Ordering::Release);
+        own_the_self_test();
+        super::PROFILE.store(AlgorithmProfile::Cnsa2 as u8, Ordering::Release);
+        super::ACCELERATION.store(Acceleration::On as u8, Ordering::Release);
+        let call = initializer_in_a_forked_child();
+        let parent = (state(), active_profile(), acceleration());
+        call.assert_returned(Err(Error::AlreadyFailed), State::Error);
+        assert_eq!(
+            parent,
+            (State::SelfTest, AlgorithmProfile::Cnsa2, Acceleration::On)
+        );
+    }
+
+    /// The process ids that the tests below put in place of the real one:
+    /// that of the process whose thread runs the self-tests, and that of its
+    /// child.
+    const PARENT: u64 = 1;
+    const CHILD: u64 = 2;
+
+    /// An initializer called in a forked child, on a thread that has the
+    /// thread id of the owner of the inherited `SelfTest`, fails and leaves
+    /// the child in `Error`. The test stores that state itself, because the
+    /// system chooses the thread id of a real child.
+    #[test]
+    fn an_initializer_with_the_owners_thread_id_sees_another_process() {
+        let _guard = reset_for_test();
+        super::INITIALIZING_PROCESS.store(PARENT, Ordering::Release);
+        own_the_self_test();
+        set_process_id_override(Some(CHILD));
+        let result = initialize_with_tests(UNSIGNED_TEST_BINARY, &[]);
+        set_process_id_override(None);
+        assert_eq!(result, Err(Error::AlreadyFailed));
+        assert_eq!(state(), State::Error);
+    }
+
+    /// Waits at most five seconds for `call` to end while the winner is
+    /// still held, then lets the winner finish. Returns whether the call
+    /// ended in that time, and what it returned.
+    fn ends_beside_the_winner(
+        call: std::thread::JoinHandle<Result<(), Error>>,
+    ) -> (bool, Result<(), Error>) {
+        let start = std::time::Instant::now();
+        while !call.is_finished() && start.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::yield_now();
+        }
+        let ended = call.is_finished();
+        set_process_id_override(None);
+        RELEASE_WINNER.store(true, Ordering::Release);
+        (ended, call.join().unwrap())
+    }
+
+    /// A call that is already waiting when its process id changes fails and
+    /// leaves the module in `Error`. The override stands for a fork by a
+    /// signal handler, so the winner is here still present, and its own last
+    /// transition fails.
+    #[test]
+    fn a_waiting_initializer_sees_its_process_change() {
+        let _guard = reset_for_test();
+        let waiting_before = super::WAITING_LOSERS.load(Ordering::Acquire);
+        let winner = held_winner();
+        let loser = std::thread::spawn(|| initialize_with_tests(UNSIGNED_TEST_BINARY, &[]));
+        wait_until("the loser to enter its wait", || {
+            super::WAITING_LOSERS.load(Ordering::Acquire) > waiting_before
+        });
+        // The loser counts itself just before its first comparison, which
+        // this lets pass under the unchanged id.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let waited = !loser.is_finished();
+        set_process_id_override(Some(super::process_id().wrapping_add(1)));
+        let (ended, loser) = ends_beside_the_winner(loser);
+        let winner = winner.join().unwrap();
+
+        assert!(waited, "the loser did not wait under the unchanged id");
+        assert!(ended, "the loser still waited after its process id changed");
+        assert_eq!(loser, Err(Error::AlreadyFailed));
+        assert_eq!(
+            winner,
+            Err(Error::NotOperational {
+                current: State::Error
+            })
+        );
+        assert_eq!(state(), State::Error);
+    }
+
+    std::thread_local! {
+        /// Run once, by this thread's next call of `process_id`, before it
+        /// reads the id.
+        static BEFORE_PROCESS_ID: core::cell::Cell<Option<fn()>> =
+            const { core::cell::Cell::new(None) };
+        /// The recorded process when this thread last claimed `SelfTest`.
+        static RECORDED_AT_THE_CLAIM: core::cell::Cell<u64> =
+            const { core::cell::Cell::new(0) };
+    }
+
+    pub(super) fn before_process_id() {
+        if let Some(hook) = BEFORE_PROCESS_ID.take() {
+            hook();
+        }
+    }
+
+    pub(super) fn after_the_claim() {
+        RECORDED_AT_THE_CLAIM.set(super::INITIALIZING_PROCESS.load(Ordering::Acquire));
+    }
+
+    /// An initializer reads its process id before the module state. When
+    /// another thread claims `SelfTest` and the caller is then forked, all
+    /// just before the read, the caller finds the parent's record in place
+    /// and fails; one that had read the state first would replace the record
+    /// and wait.
+    #[test]
+    fn an_initializer_reads_its_process_id_before_the_state() {
+        static WINNER: std::sync::Mutex<Option<std::thread::JoinHandle<Result<(), Error>>>> =
+            std::sync::Mutex::new(None);
+
+        let _guard = reset_for_test();
+        let caller = std::thread::spawn(|| {
+            BEFORE_PROCESS_ID.set(Some(|| {
+                set_process_id_override(Some(PARENT));
+                *WINNER.lock().unwrap() = Some(held_winner());
+                set_process_id_override(Some(CHILD));
+            }));
+            initialize_with_tests(UNSIGNED_TEST_BINARY, &[])
+        });
+        let (ended, result) = ends_beside_the_winner(caller);
+        // It must not outlive this test, whose state lock it runs under.
+        let winner = WINNER.lock().unwrap().take();
+        let _ = winner.unwrap().join().unwrap();
+        assert!(ended, "the caller waited for a thread of another process");
+        assert_eq!(result, Err(Error::AlreadyFailed));
+        assert_eq!(state(), State::Error);
+    }
+
+    /// An initializer that sees another process recorded, and then finds the
+    /// module operational, reports `AlreadyInitialized` and leaves the
+    /// profile and the setting that the winner stored. The winner finishes
+    /// between the caller's look at the state and its comparison of the
+    /// process.
+    #[test]
+    fn an_initializer_keeps_the_settings_of_an_operational_module() {
+        static WINNER: std::sync::Mutex<Option<std::thread::JoinHandle<Result<(), Error>>>> =
+            std::sync::Mutex::new(None);
+
+        /// Lets the winner finish, and returns what it returned.
+        fn finished_winner() -> Option<Result<(), Error>> {
+            RELEASE_WINNER.store(true, Ordering::Release);
+            let winner = WINNER.lock().unwrap().take();
+            winner.map(|winner| winner.join().unwrap())
+        }
+
+        let _guard = reset_for_test();
+        let caller = std::thread::spawn(|| {
+            BEFORE_PROCESS_ID.set(Some(|| {
+                set_process_id_override(Some(PARENT));
+                *WINNER.lock().unwrap() =
+                    Some(held_winner_with(AlgorithmProfile::Cnsa2, Acceleration::On));
+                BEFORE_PROCESS_ID.set(Some(|| {
+                    assert_eq!(finished_winner(), Some(Ok(())));
+                    set_process_id_override(Some(CHILD));
+                }));
+            }));
+            initialize_with_tests(UNSIGNED_TEST_BINARY, &[])
+        });
+        let (ended, result) = ends_beside_the_winner(caller);
+        assert_eq!(finished_winner(), None, "the comparison was not reached");
+        assert!(ended, "the caller waited for a winner that had finished");
+        assert_eq!(result, Err(Error::AlreadyInitialized));
+        assert_eq!(
+            (state(), active_profile(), acceleration()),
+            (
+                State::Operational,
+                AlgorithmProfile::Cnsa2,
+                Acceleration::On
+            )
+        );
+    }
+
+    /// The process id is recorded before `SelfTest` is claimed.
+    #[test]
+    fn an_initializer_records_its_process_before_the_claim() {
+        let _guard = reset_for_test();
+        super::INITIALIZING_PROCESS.store(PARENT, Ordering::Release);
+        set_process_id_override(Some(CHILD));
+        let result = initialize_with_tests(UNSIGNED_TEST_BINARY, &[]);
+        set_process_id_override(None);
+        assert_eq!(result, Ok(()));
+        assert_eq!(RECORDED_AT_THE_CLAIM.get(), CHILD);
     }
 
     /// The owner field records only a non-zero id below `2^56`.

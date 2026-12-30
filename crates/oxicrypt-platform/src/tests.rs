@@ -293,3 +293,135 @@ fn spincell_reset_in_this_process_spins_to_busy() {
     assert_eq!(result, Err(Busy));
     assert_eq!(cell.resets.load(Ordering::SeqCst), 0);
 }
+
+/// Longer than a child that ends by itself needs on a loaded machine.
+#[cfg(unix)]
+const AMPLE: core::time::Duration = core::time::Duration::from_secs(20);
+
+/// Forks a child that runs `body` and then exits with code 99, and waits for
+/// it for at most `limit`. Returns the child's id and how it ended.
+#[cfg(unix)]
+fn ended_child(
+    limit: core::time::Duration,
+    body: impl FnOnce(),
+) -> (i32, crate::testing::ChildEnd) {
+    use crate::testing::{ForkResult, exit_child_now, fork_for_test, wait_for_child_within};
+
+    match fork_for_test() {
+        ForkResult::Child => {
+            body();
+            exit_child_now(99)
+        }
+        ForkResult::Parent { child } => (child, wait_for_child_within(child, limit)),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+#[cfg_attr(miri, ignore = "Miri does not fork")]
+fn bounded_wait_reports_the_exit_code() {
+    use crate::testing::{ChildEnd, wait_for_child_within};
+
+    let (child, end) = ended_child(AMPLE, || {});
+    assert!(child > 0, "fork failed");
+    assert_eq!(end, ChildEnd::Exited(99));
+    assert_eq!(wait_for_child_within(child, AMPLE), ChildEnd::NotAChild);
+}
+
+#[cfg(unix)]
+#[test]
+#[cfg_attr(miri, ignore = "Miri does not fork")]
+fn bounded_wait_kills_and_reaps_at_the_limit() {
+    use crate::testing::{ChildEnd, wait_for_child_within};
+
+    let limit = core::time::Duration::from_millis(200);
+    let start = std::time::Instant::now();
+    let (child, end) = ended_child(limit, || {
+        loop {
+            thread::sleep(AMPLE);
+        }
+    });
+    assert!(child > 0, "fork failed");
+    assert_eq!(end, ChildEnd::TimedOut);
+    assert!(start.elapsed() >= limit);
+    // A child killed but not reaped could still be waited for.
+    assert_eq!(wait_for_child_within(child, AMPLE), ChildEnd::NotAChild);
+}
+
+#[cfg(unix)]
+#[test]
+#[cfg_attr(miri, ignore = "Miri does not fork")]
+fn bounded_wait_reports_a_signal_it_did_not_send() {
+    use crate::testing::ChildEnd;
+
+    const SIGABRT: i32 = 6;
+    let (child, end) = ended_child(AMPLE, || std::process::abort());
+    assert!(child > 0, "fork failed");
+    assert_eq!(end, ChildEnd::Signaled(SIGABRT));
+}
+
+/// A child that `SIGKILL` ends before the limit did not time out.
+#[cfg(unix)]
+#[test]
+#[cfg_attr(miri, ignore = "Miri does not fork")]
+fn bounded_wait_reports_a_sigkill_it_did_not_send() {
+    use crate::testing::ChildEnd;
+
+    const SIGKILL: i32 = 9;
+    unsafe extern "C" {
+        /// Sends `sig` to the calling thread. Returns 0 on success.
+        fn raise(sig: i32) -> i32;
+    }
+    let (child, end) = ended_child(AMPLE, || {
+        // SAFETY: `raise` takes a plain integer and touches no memory of
+        // the caller.
+        let _ = unsafe { raise(SIGKILL) };
+    });
+    assert!(child > 0, "fork failed");
+    assert_eq!(end, ChildEnd::Signaled(SIGKILL));
+}
+
+#[cfg(unix)]
+#[test]
+fn bounded_wait_refuses_an_id_that_names_no_single_process() {
+    use crate::testing::{ChildEnd, wait_for_child_within};
+
+    for id in [0, -1, i32::MIN] {
+        assert_eq!(wait_for_child_within(id, AMPLE), ChildEnd::NotAChild);
+    }
+}
+
+/// The handler replaces the exit code when it runs, as it does for
+/// `std::process::exit`.
+#[cfg(unix)]
+#[test]
+#[cfg_attr(miri, ignore = "Miri does not fork")]
+fn exit_child_now_runs_no_exit_handler() {
+    use crate::testing::{ChildEnd, exit_child_now};
+
+    unsafe extern "C" {
+        /// Registers `handler` to run at a normal exit. Returns 0 on success.
+        fn atexit(handler: extern "C" fn()) -> i32;
+    }
+    extern "C" fn handler() {
+        exit_child_now(7);
+    }
+    fn register() {
+        // SAFETY: `handler` is a function of the type `atexit` takes, and
+        // lives as long as the process.
+        if unsafe { atexit(handler) } != 0 {
+            exit_child_now(8);
+        }
+    }
+
+    let (_, ordinary) = ended_child(AMPLE, || {
+        register();
+        std::process::exit(3);
+    });
+    assert_eq!(ordinary, ChildEnd::Exited(7));
+    let (_, immediate) = ended_child(AMPLE, || {
+        register();
+        exit_child_now(3);
+    });
+    assert_eq!(immediate, ChildEnd::Exited(3));
+}

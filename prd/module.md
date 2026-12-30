@@ -372,8 +372,6 @@ Everything below is measured against release 0.28.0. `OXI_ABI_VERSION` stays 4. 
 
 **The comparison is an addition.** `ct_eq` and `secret_eq` in `oxicrypt-module`, `oxi_secret_eq` in the C library and `Module::secret_eq` in the `oxicrypt` crate are new, and one line is appended to `crates/oxicrypt-ffi/abi/v4.txt`. `oxicrypt-module` depends on `oxicrypt-zeroize`. The documented meaning of `TagMismatch = 22` covers two strings that `oxi_secret_eq` finds unequal. Nothing breaks for a caller. The comparisons that the family crates hold of their own move to `ct_eq` family by family; `prd/aes.md` and `prd/hash-and-hmac.md` name the first.
 
-**Not yet met:** ISC-636. An initializer called in a child process forked while the self-tests ran waits for a thread the child does not have, and does not return.
-
 **Not breaking:** `oxi_init`, `initialize_with_tests`, `initialize_with_profile`, `Module::init` and `Module::init_unpinned` keep their signatures and select the portable implementations, so a caller who changes nothing runs the code a default build runs today. The four C functions and the Rust items of Interfaces are additions.
 
 **Breaking for builds that set an acceleration feature:**

@@ -29,6 +29,9 @@
 //!   every byte of its storage zero before it marked the cell empty.
 //! - [`fork_for_test`] and [`wait_for_child`] (Unix only): fork the
 //!   process and wait for the child's exit status.
+//! - [`wait_for_child_within`] and [`exit_child_now`] (Unix only): wait
+//!   with a limit, after which the child is killed, and end a child without
+//!   running exit handlers.
 //!
 //! [`process_id`]: crate::process_id
 
@@ -146,12 +149,34 @@ unsafe extern "C" {
     /// Waits for the child `pid` to change state and stores its status.
     /// Returns `pid`, or -1 with `errno` set.
     fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+
+    /// Sends the signal `sig` to the process `pid`. Returns 0, or -1 with
+    /// `errno` set.
+    fn kill(pid: i32, sig: i32) -> i32;
+
+    /// Ends the calling process with the exit status `status`, without
+    /// running exit handlers.
+    fn _exit(status: i32) -> !;
 }
+
+/// `WNOHANG`: `waitpid` returns 0 at once when the child has not ended.
+#[cfg(unix)]
+const WNOHANG: i32 = 1;
+
+/// `SIGKILL`, which a process can neither catch nor ignore.
+#[cfg(unix)]
+const SIGKILL: i32 = 9;
+
+/// How long [`wait_for_child_within`] sleeps between two looks at the child.
+#[cfg(unix)]
+const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(5);
 
 /// Forks the calling process.
 ///
 /// The child runs only the forking thread. It should do no more than the
-/// test needs and end with `std::process::exit`.
+/// test needs and end with `std::process::exit`, or with
+/// [`exit_child_now`] when the process has other threads, whose locks stay
+/// held in the child.
 #[cfg(unix)]
 #[must_use]
 pub fn fork_for_test() -> ForkResult {
@@ -188,4 +213,86 @@ pub fn wait_for_child(child: i32) -> i32 {
     } else {
         -1
     }
+}
+
+/// How a child ended, as [`wait_for_child_within`] saw it.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChildEnd {
+    /// The child exited with this code. It has been reaped.
+    Exited(i32),
+    /// This signal, not sent by the wait, ended the child. It has been
+    /// reaped.
+    Signaled(i32),
+    /// The child was still running at the limit. It has been killed and
+    /// reaped.
+    TimedOut,
+    /// The id is not positive, or the system reports no such child of this
+    /// process: it never was one, or something else reaped it.
+    NotAChild,
+}
+
+/// Waits at most `limit` for the child `child` to end, then kills it with
+/// `SIGKILL` and reaps it.
+///
+/// Only the wait before the kill is limited: the call returns once the
+/// system has ended the killed child. A child that ends by itself between
+/// the last look and the kill is reported by how it ended.
+///
+/// Until the call returns, the process must not ignore `SIGCHLD` or set
+/// `SA_NOCLDWAIT` for it, and nothing else in it may wait for this child.
+/// Otherwise the child can be reaped elsewhere and its id given to another
+/// process, which the kill would then reach.
+#[cfg(unix)]
+#[must_use]
+pub fn wait_for_child_within(child: i32, limit: std::time::Duration) -> ChildEnd {
+    // `waitpid` and `kill` give 0 and negative ids a meaning of their own:
+    // a process group, or every process.
+    if child <= 0 {
+        return ChildEnd::NotAChild;
+    }
+    let start = std::time::Instant::now();
+    let mut killed = false;
+    loop {
+        let mut status: i32 = 0;
+        // SAFETY: `status` is a live, aligned `i32` the call may write, and
+        // `child` is a positive process id.
+        let ret = unsafe { waitpid(child, &raw mut status, WNOHANG) };
+        if ret == child {
+            // `WIFEXITED`, `WEXITSTATUS` and `WTERMSIG`: the low seven bits
+            // are zero for a normal exit, whose code is in the next eight,
+            // and otherwise hold the signal.
+            return match status & 0x7f {
+                0 => ChildEnd::Exited((status >> 8) & 0xff),
+                SIGKILL if killed => ChildEnd::TimedOut,
+                signal => ChildEnd::Signaled(signal),
+            };
+        }
+        if ret != 0 {
+            return ChildEnd::NotAChild;
+        }
+        if !killed && start.elapsed() >= limit {
+            // SAFETY: `kill` touches no memory of the caller. `waitpid` has
+            // just reported `child` as a child of this process not yet
+            // reaped, and the caller keeps every other waiter away and
+            // `SIGCHLD` neither ignored nor under `SA_NOCLDWAIT`, so the id
+            // still names that child.
+            let _ = unsafe { kill(child, SIGKILL) };
+            killed = true;
+        }
+        std::thread::sleep(POLL_INTERVAL);
+    }
+}
+
+/// Ends the calling process at once with the exit code `code`, running no
+/// exit handler and no destructor.
+///
+/// For the child of [`fork_for_test`] in a process with several threads,
+/// where a handler could wait for a lock that a thread missing from the
+/// child held.
+#[cfg(unix)]
+pub fn exit_child_now(code: i32) -> ! {
+    // SAFETY: `_exit` takes a plain integer, touches no memory of the
+    // caller and does not return.
+    unsafe { _exit(code) }
 }
