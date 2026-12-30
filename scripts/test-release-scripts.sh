@@ -1059,6 +1059,9 @@ C
         done
         for tree in "$HERE/.." "$T/trees/no-dir-check"; do
             for program in library embedded; do
+                # Both trees build into one directory, where cargo can take the
+                # original's program for the copy's unless the copy is newer.
+                [ "$tree" = "$HERE/.." ] || touch "$tree/examples/rust/$program/src/main.rs"
                 bundle=()
                 runner="$tree/examples/rust/embedded/run.sh"
                 if [ "$program" = library ]; then

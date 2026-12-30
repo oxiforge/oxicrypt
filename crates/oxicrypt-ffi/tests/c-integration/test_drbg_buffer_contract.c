@@ -31,7 +31,8 @@
 
 #define HUGE_LEN ((uintptr_t)(SIZE_MAX / 2 + 1))
 
-static uint8_t buf[64];
+/* Holds the longest output length below HUGE_LEN, so that range reaches no handle. */
+static uint8_t buf[65537];
 static int failures;
 
 static void expect(const char *name, const char *check, int rc, int want) {
