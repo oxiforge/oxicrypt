@@ -386,6 +386,124 @@ fn assert_wrong_self_tests_are_found(definition: &Definition, compiled: &[Lists]
     }
 }
 
+/// The first statement of an implementation self-test of `oxicrypt-aes`, and
+/// the body of the function it calls, white space collapsed.
+const STATE_CHECK: &str = "require_started()?;";
+const STATE_CHECK_BODY: &str = "{ require_self_test_started().map_err(|_| SelfTestFailure) }";
+
+/// The `entries` of the source `src` whose first statement is not the check of
+/// the module state, and the function of that check when it does another thing.
+/// An attribute on the statement makes it another one.
+fn state_check_faults(src: &str, entries: &[String]) -> Vec<String> {
+    let code = blank_comments_and_literals(src);
+    let mut out = Vec::new();
+    let checks = bodies(&code, "require_started");
+    if !matches!(checks[..], [body] if collapsed(body) == STATE_CHECK_BODY) {
+        out.push(format!("require_started is {checks:?}"));
+    }
+    for entry in entries {
+        let found = bodies(&code, entry);
+        if found.is_empty() {
+            out.push(format!("{entry:?} is not in the source"));
+        }
+        for body in found {
+            if !body[1..].trim_start().starts_with(STATE_CHECK) {
+                out.push(format!("{entry} does not check the module state first"));
+            }
+        }
+    }
+    out
+}
+
+/// The functions that `KATS` of the crate of `list` runs for the entries of
+/// its `IMPLEMENTATIONS`, without their module.
+fn self_test_functions(files: &Files, list: &Lists) -> Vec<String> {
+    let run = |entry: &Implementation| {
+        let anchor = format!("name: \"{}\"", entry.self_test);
+        let path = path_after(files, list.owner, &anchor, "run: ");
+        path.rsplit("::").next().unwrap_or_default().to_owned()
+    };
+    list.implementations.iter().map(run).collect()
+}
+
+/// Each implementation self-test of `oxicrypt-aes` checks the module state
+/// before it reads the probe, expands a key or runs its implementation.
+#[test]
+fn implementation_self_tests_check_the_module_state_first() {
+    let files = workspace();
+    let compiled = lists();
+    let list = compiled.iter().find(|list| list.owner == "oxicrypt-aes");
+    let entries = self_test_functions(&files, list.expect("the lists of oxicrypt-aes"));
+    assert!(!entries.is_empty());
+    let definition = Definition::read();
+    for (module, function) in [
+        (Some("oxicrypt_aes_accel::aes_ni"), "self_test_block_aes_ni"),
+        (None, "self_test_block_portable"),
+        (
+            Some("oxicrypt_aes_accel::pclmul"),
+            "self_test_multiplication_pclmul",
+        ),
+        (None, "self_test_multiplication_portable"),
+    ] {
+        if module.is_none_or(|module| is_listed(&definition, module)) {
+            assert!(entries.iter().any(|entry| entry == function), "{function}");
+        }
+    }
+    let faults = state_check_faults(&files[AES_SELF_TESTS], &entries);
+    assert_eq!(faults, Vec::<String>::new());
+}
+
+#[test]
+fn a_late_or_missing_state_check_is_found() {
+    let helper = "fn require_started() -> Result<(), SelfTestFailure> {
+        require_self_test_started().map_err(|_| SelfTestFailure)
+    }";
+    let faults = |helper: &str, body: &str| {
+        let src = format!(
+            "{helper}
+            fn first() -> Result<(), SelfTestFailure> {{ require_started()?; run() }}
+            fn second() -> Result<(), SelfTestFailure> {{ {body} }}"
+        );
+        state_check_faults(&src, &["first".to_owned(), "second".to_owned()])
+    };
+    for body in [
+        "require_started()?; outcome(self_test(|run| run()))",
+        "// The state comes first.\n require_started()?;\n run()",
+        "/* The state. */ require_started()?; run()",
+    ] {
+        assert_eq!(faults(helper, body), Vec::<String>::new(), "{body}");
+    }
+    for body in [
+        "run()",
+        "if available() { require_started()?; } run()",
+        "outcome(self_test(|run| { require_started()?; run() }))",
+        "let vector = VECTOR; require_started()?; run()",
+        "// require_started()?;\n run()",
+        "/* require_started()?; */ run()",
+        "\"require_started()?;\"; run()",
+        "#[cfg(test)] require_started()?; run()",
+        "let _ = require_started(); run()",
+    ] {
+        assert_eq!(
+            faults(helper, body),
+            ["second does not check the module state first"],
+            "{body}"
+        );
+    }
+
+    let checked = "require_started()?; run()";
+    let conditional = "fn require_started() -> Result<(), SelfTestFailure> {
+        if available() { require_self_test_started().map_err(|_| SelfTestFailure) } else { Ok(()) }
+    }";
+    for helper in [conditional, ""] {
+        assert_faults(&faults(helper, checked), "require_started is");
+    }
+    assert_faults(
+        &state_check_faults(helper, &["third".to_owned()]),
+        "\"third\" is not in the source",
+    );
+}
+
 /// Where an implementation the definition excludes is still reached: a list
 /// that holds it, and a call of its self-test or of one of its serving
 /// functions. An entry of `KATS` can run the self-test only through a call.

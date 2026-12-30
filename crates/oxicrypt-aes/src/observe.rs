@@ -26,7 +26,9 @@
 //! [`schedule_cleared`], between the zeroization of the old schedule and
 //! the expansion of the new one. In a unit test the call records whether
 //! the schedule's bytes are zero (`setting`). In any other build it does
-//! nothing. A TLS record key reports itself in the same way with
+//! nothing. In a unit test [`schedule_expanded`], which follows the
+//! expansion, also counts the expansions of a thread. A TLS record key
+//! reports itself as [`schedule_cleared`] does with
 //! [`record_key_cleared`], which also reads the IV value, between those two
 //! steps of a setter and at the end of its drop.
 //!
@@ -54,6 +56,8 @@ pub(crate) fn schedule_cleared(schedule: &[u8]) {
 }
 
 pub(crate) fn schedule_expanded() {
+    #[cfg(test)]
+    setting::expanded();
     #[cfg(any(test, feature = "fault-injection"))]
     reached(FailurePoint::KeyExpanded);
 }
@@ -182,6 +186,16 @@ pub(crate) mod setting {
     std::thread_local! {
         static CLEARED: Cell<Option<bool>> = const { Cell::new(None) };
         static RECORD_KEY: Cell<Option<[bool; 2]>> = const { Cell::new(None) };
+        static EXPANSIONS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(super) fn expanded() {
+        EXPANSIONS.set(EXPANSIONS.get().saturating_add(1));
+    }
+
+    /// The key schedules expanded on this thread.
+    pub(crate) fn expansions() -> u64 {
+        EXPANSIONS.get()
     }
 
     pub(super) fn record_key_cleared(schedule: &[u8], iv: &[u8]) {

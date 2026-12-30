@@ -374,8 +374,6 @@ Everything below is measured against release 0.28.0. `OXI_ABI_VERSION` stays 4. 
 
 **Not yet met:** ISC-636. An initializer called in a child process forked while the self-tests ran waits for a thread the child does not have, and does not return.
 
-**Not yet met:** ISC-510, by the four implementation entries of `oxicrypt-aes`. They make the check of the module state after the key is expanded and before the first block, and an accelerated one whose probe is false returns success without it. The four entries of `oxicrypt-sha` check first.
-
 **Not breaking:** `oxi_init`, `initialize_with_tests`, `initialize_with_profile`, `Module::init` and `Module::init_unpinned` keep their signatures and select the portable implementations, so a caller who changes nothing runs the code a default build runs today. The four C functions and the Rust items of Interfaces are additions.
 
 **Breaking for builds that set an acceleration feature:**

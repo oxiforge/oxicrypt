@@ -168,11 +168,13 @@ part_aes() {
   # `test_support::isolated`, which re-executes the test binary as a
   # child process; Miri cannot spawn a process and aborts the run. They
   # run in the test job. So do the tests that the patterns `accel_oracle`,
-  # `implementation_self_tests_run_their_implementation` and
+  # `implementation_self_tests_run_their_implementation`,
+  # `implementation_self_tests_refuse_outside_the_started_states` and
   # `a_failed_self_test_leaves_its_implementation_untested` match: the
   # comparisons of each accelerated implementation with the portable
   # one, which need the processor's instructions as well, the counts of
-  # what each self-test ran, and the test of a failed self-test.
+  # what each self-test ran, the test of a refused self-test and that of a
+  # failed one.
   # `record_services_are_refused_in_a_self_test`,
   # `profile_refusals_name_the_service`, `module_state_is_read_first` and
   # `opens_check_the_profile_in_its_place` start a child process too, and
@@ -228,6 +230,7 @@ part_aes() {
     ccm_decrypt_one_error_for_all_invalid_inputs_long_payload \
     ccm_invocation_accounting_long_aad \
     accel_oracle \
+    implementation_self_tests_refuse_outside_the_started_states \
     implementation_self_tests_run_their_implementation \
     a_failed_self_test_leaves_its_implementation_untested \
     tls13_ \

@@ -12,12 +12,17 @@ use super::{
     BLOCK_VECTOR, BlockVector, GCM_VECTOR, GcmVector, block_aes_ni, block_portable,
     multiplication_pclmul, multiplication_portable,
 };
+use crate::block::{KeySchedule, KeySize};
 use crate::kat::ALGORITHM_SELF_TESTS;
+use crate::observe::setting::expansions;
 use crate::seam::{Run, runs};
 use crate::test_support::{isolated, start_module, start_under};
 use crate::{IMPLEMENTATIONS, KATS, accel};
 use oxicrypt_aes_accel::{aes_ni, pclmul};
-use oxicrypt_module::{Acceleration, Implementation, KatEntry, SelfTestFailure};
+use oxicrypt_module::{
+    Acceleration, Error, Implementation, ImplementationStatus, KatEntry, SelfTestFailure, State,
+    enter_error_state, implementation_status,
+};
 use std::vec::Vec;
 
 type SelfTest = Result<(), SelfTestFailure>;
@@ -230,19 +235,20 @@ fn a_failed_self_test_leaves_its_implementation_untested() {
     );
 }
 
+const ALL_RUNS: [Run; 6] = [
+    Run::PortableEncryption,
+    Run::PortableDecryption,
+    Run::AcceleratedEncryption,
+    Run::AcceleratedDecryption,
+    Run::PortableMultiplication,
+    Run::AcceleratedMultiplication,
+];
+
 /// Each self-test moves the counts of the implementation it tests, those of
 /// the portable part of its GCM vector and no other. An accelerated entry that
 /// ran a dispatch site shows with the setting off, a portable one with it on.
 #[test]
 fn implementation_self_tests_run_their_implementation() {
-    let all = [
-        Run::PortableEncryption,
-        Run::PortableDecryption,
-        Run::AcceleratedEncryption,
-        Run::AcceleratedDecryption,
-        Run::PortableMultiplication,
-        Run::AcceleratedMultiplication,
-    ];
     isolated(
         "implementations::tests::implementation_self_tests_run_their_implementation",
         &["off", "on"],
@@ -252,13 +258,67 @@ fn implementation_self_tests_run_their_implementation() {
                 _ => Acceleration::Off,
             });
             for (_, row, kat) in runnable() {
-                let before = all.map(runs);
+                let before = ALL_RUNS.map(runs);
                 assert_eq!((kat.run)(), Ok(()));
-                for (run, before) in all.into_iter().zip(before) {
+                for (run, before) in ALL_RUNS.into_iter().zip(before) {
                     let due = row.runs.iter().find(|(moved, _)| *moved == run);
                     let due = due.map_or(0, |(_, times)| *times);
                     assert_eq!(runs(run) - before, due, "{} {run:?}", kat.name);
                 }
+            }
+        },
+    );
+}
+
+/// Outside the self-tests and normal operation each entry of the list fails,
+/// expands no key, runs no implementation and leaves its own untested. The
+/// module starts here without these entries, so any status but `NotTested` is
+/// a refused entry's doing.
+#[test]
+fn implementation_self_tests_refuse_outside_the_started_states() {
+    let refuse = |state: State| {
+        let refused = Err(Error::NotOperational { current: state });
+        assert_eq!(KATS.len(), ALGORITHM_SELF_TESTS + IMPLEMENTATIONS.len());
+        for (kat, entry) in KATS[ALGORITHM_SELF_TESTS..].iter().zip(IMPLEMENTATIONS) {
+            let expanded = expansions();
+            let ran = ALL_RUNS.map(runs);
+            assert_eq!((kat.run)(), Err(SelfTestFailure), "{}", kat.name);
+            assert_eq!(expansions(), expanded, "{} expanded a key", kat.name);
+            assert_eq!(ALL_RUNS.map(runs), ran, "{}", kat.name);
+            assert!(!(entry.tested)(), "{}", kat.name);
+            assert_eq!(implementation_status(IMPLEMENTATIONS, entry), refused);
+        }
+    };
+    let start_untested = || {
+        start_under(Acceleration::Off);
+        for entry in IMPLEMENTATIONS {
+            assert_eq!(
+                implementation_status(IMPLEMENTATIONS, entry),
+                Ok(ImplementationStatus::NotTested),
+                "{}",
+                entry.self_test
+            );
+        }
+    };
+    isolated(
+        "implementations::tests::implementation_self_tests_refuse_outside_the_started_states",
+        &["power-off", "error"],
+        |case| {
+            // An expansion on this thread moves the count.
+            let expanded = expansions();
+            let mut schedule = KeySchedule::new();
+            assert_eq!(
+                schedule.set(&[0x42; 32], KeySize::Aes256, || Ok(())),
+                Ok(())
+            );
+            assert_eq!(expansions(), expanded + 1);
+            if case == "power-off" {
+                refuse(State::PowerOff);
+                start_untested();
+            } else {
+                start_untested();
+                enter_error_state("test");
+                refuse(State::Error);
             }
         },
     );

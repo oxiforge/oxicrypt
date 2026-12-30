@@ -3,6 +3,8 @@
 //!
 //! An entry runs its implementation whatever the acceleration setting, and
 //! an accelerated implementation serves only after its entry has passed.
+//! Before the self-tests start and after the module has failed, an entry
+//! fails, expands no key and runs nothing.
 //! The other self-tests of the crate run through the dispatch sites
 //! `KeySchedule::encrypt_block_with`, `KeySchedule::decrypt_block_with` and
 //! `modes::gf_mul`.
@@ -35,6 +37,13 @@ pub(crate) fn block_portable_tested() -> bool {
 
 pub(crate) fn multiplication_portable_tested() -> bool {
     MULTIPLICATION_PORTABLE.load(Ordering::Relaxed)
+}
+
+/// The state check each entry makes first. The key schedule reads the module
+/// state only once a key is expanded, and the self-test of an accelerated
+/// implementation that the processor cannot run does not read it.
+fn require_started() -> Result<(), SelfTestFailure> {
+    require_self_test_started().map_err(|_| SelfTestFailure)
 }
 
 /// The result of the self-test of an accelerated implementation. `None` says
@@ -248,10 +257,12 @@ pub(crate) fn block_portable(block: &BlockVector, gcm: &GcmVector) -> Result<(),
 }
 
 pub(crate) fn self_test_block_aes_ni() -> Result<(), SelfTestFailure> {
+    require_started()?;
     block_aes_ni(&BLOCK_VECTOR, &GCM_VECTOR)
 }
 
 pub(crate) fn self_test_block_portable() -> Result<(), SelfTestFailure> {
+    require_started()?;
     block_portable(&BLOCK_VECTOR, &GCM_VECTOR)
 }
 
@@ -289,10 +300,12 @@ pub(crate) fn multiplication_portable(gcm: &GcmVector) -> Result<(), SelfTestFai
 }
 
 pub(crate) fn self_test_multiplication_pclmul() -> Result<(), SelfTestFailure> {
+    require_started()?;
     multiplication_pclmul(&GCM_VECTOR)
 }
 
 pub(crate) fn self_test_multiplication_portable() -> Result<(), SelfTestFailure> {
+    require_started()?;
     multiplication_portable(&GCM_VECTOR)
 }
 
