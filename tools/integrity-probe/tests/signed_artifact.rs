@@ -1,19 +1,21 @@
 //! The pre-operational integrity test, exercised end to end on a real
 //! signed artifact.
 //!
-//! Every test here signs a copy of this crate's own binary, runs it, and
-//! reads the status indicator off the exit code. That is deliberate:
-//! the module's integrity test can only be exercised honestly by a
-//! process that has actually been loaded, because the property under
-//! test — that the loaded image matches what was signed — does not exist
-//! until something loads it. A unit test calling the verifier in-process
-//! would prove the verifier runs, not that a booting module reaches it
-//! and not that memory equals file.
+//! The tests here work on copies of this crate's own binary. All but the
+//! one where signing itself must be refused run the copy, signed or
+//! deliberately left unsigned, and read the status indicator off the exit
+//! code. That is deliberate: the module's integrity test can only be
+//! exercised honestly by a process that has actually been loaded, because
+//! the property under test — that the loaded image matches what was
+//! signed — does not exist until something loads it. A unit test calling
+//! the verifier in-process would prove the verifier runs, not that a
+//! booting module reaches it and not that memory equals file.
 //!
 //! **Each test asserts its own premise.** A test that flips a byte "in
 //! the code" proves nothing if the offset it picked was somewhere else,
-//! and the failure would look exactly like a pass. So the offset is
-//! checked against the extent before it is used, in both directions.
+//! and the failure would look exactly like a pass. So an offset chosen for
+//! lying inside the extent, or outside it, is checked against the extent
+//! before it is used.
 
 #![allow(
     clippy::unwrap_used,
@@ -226,12 +228,14 @@ fn an_unsigned_artifact_refuses_to_become_operational() {
 
 /// The status indicator distinguishes the failure causes the runner cannot.
 ///
-/// `initialize_with_tests` reports every self-test failure as the same
-/// payload-less `SelfTestFailure`, so a consumer reading its return value
-/// cannot tell a corrupt module from an environment that could not supply
-/// the module's bytes. An operator must be able to retrieve that
-/// distinction; this pins that it can, through a real boot rather than
-/// by calling the verifier directly.
+/// The integrity test hands the boot the same payload-less
+/// `SelfTestFailure` whatever went wrong, and `initialize_with_tests`
+/// returns only the name of the self-test that failed, so a consumer
+/// reading its return value cannot tell one integrity failure from
+/// another. An operator must be able to retrieve the cause. This pins,
+/// through a real boot rather than by calling the verifier directly, that
+/// an unsigned copy reports `SlotInvalid` and a signed one `Passed`;
+/// `a_byte_changed_inside_the_extent_is_detected` pins `SignatureInvalid`.
 #[test]
 fn the_status_indicator_distinguishes_causes_the_boot_result_cannot() {
     let signed = copy_probe("status-signed");
@@ -495,11 +499,12 @@ fn an_artifact_embedding_a_different_key_reports_key_mismatch() {
     let _ = std::fs::remove_file(&probe);
 }
 
-/// Twenty passes mean the signed region read back identically twenty
-/// times: had any byte in it varied between runs, the signature would have
-/// failed to verify. The ASLR assertion is
-/// the control — a stable verdict from an image that never moved would
-/// be no evidence of relocation stability at all.
+/// Twenty passes mean the signature input built from the loaded image was
+/// the same twenty times: had any byte of it varied between runs, the
+/// signature would have failed to verify. `Relative` words enter that input
+/// with the load slide subtracted, and holes do not enter it. The ASLR
+/// assertion is the control — a stable verdict from an image that never
+/// moved would be no evidence of relocation stability at all.
 #[test]
 fn the_extent_is_relocation_stable_across_twenty_runs() {
     let probe = copy_probe("stability");
@@ -588,19 +593,20 @@ fn omitting_the_technique_cast_makes_the_integrity_test_refuse() {
     let _ = std::fs::remove_file(&probe);
 }
 
-/// The indicator latches on the first run and a later run cannot revise it.
+/// A direct call of `verify_loaded_image` after a failed boot leaves the
+/// indicator as the boot recorded it.
 ///
 /// `verify_loaded_image` is public and may be called again after boot. If
-/// the record simply took the most recent outcome, a second run would
-/// rewrite the indicator while the module stayed permanently latched in
-/// `Error` — the query would then contradict the module state it exists
-/// to explain.
+/// such a call rewrote the indicator while the module stayed permanently
+/// latched in `Error`, the query would contradict the module state it
+/// exists to explain.
 ///
-/// `--relatch-probe` on a tampered artifact tells the two apart: the boot's
-/// run records `SignatureInvalid`, then the probe verifies again. The module
-/// has latched its error state and refuses its primitives, so the second
-/// run's outcome differs, and a direct call records nothing: the indicator
-/// must still report 2.
+/// With `--relatch-probe` on a tampered artifact, the boot's run records
+/// `SignatureInvalid`, then the probe verifies again. The module has latched
+/// its error state, so the second call is refused, and a direct call records
+/// nothing: the indicator must still report 2. That the record itself keeps
+/// its first outcome is tested in `oxicrypt-integrity`, by
+/// `the_status_latch_keeps_the_first_outcome`.
 #[test]
 fn the_indicator_latches_and_a_later_run_cannot_revise_it() {
     let probe = copy_probe("relatch");
@@ -634,12 +640,10 @@ fn the_indicator_latches_and_a_later_run_cannot_revise_it() {
 /// latches `IntegrityUnverified` rather than treating an empty group as
 /// "nothing to check".
 ///
-/// This is the control the probe was built to carry and, until now, the
-/// only one never exercised — so deleting the `integrity.is_empty()`
-/// guard broke no test. Note what it does NOT establish: the guard
-/// checks that a group was supplied, never that the supplied group is
-/// the real one. A caller passing a counterfeit entry still reaches
-/// `Operational`, by design and by disclosure.
+/// Note what this does NOT establish: the module's `integrity.is_empty()`
+/// guard checks that a group was supplied, never that the supplied group
+/// is the real one. `KatEntry` is a public type, so a caller passing a
+/// counterfeit entry that succeeds still reaches `Operational`.
 #[test]
 fn a_module_initialised_with_no_integrity_group_refuses_to_operate() {
     let probe = copy_probe("no-integrity");
@@ -662,10 +666,11 @@ fn a_module_initialised_with_no_integrity_group_refuses_to_operate() {
 /// Signing again writes only the signature field, and writes the same
 /// signature.
 ///
-/// The signature field is the one byte range the signature does not cover,
-/// so writing it cannot change what was signed. ML-DSA-87 signing here is
-/// deterministic, so re-signing a file whose signature field was cleared
-/// restores it byte for byte, and nothing else in the file moves.
+/// The signature field is the one byte range of the slot the signature does
+/// not cover, so writing it cannot change what was signed. ML-DSA-87
+/// signing here is deterministic, so re-signing a file whose signature
+/// field was cleared restores it byte for byte, and nothing else in the
+/// file moves.
 #[test]
 fn re_signing_changes_only_the_signature_field() {
     let probe = copy_probe("resign");

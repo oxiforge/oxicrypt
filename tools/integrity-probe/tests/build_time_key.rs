@@ -1,6 +1,6 @@
 //! The verifying key as a build input, end to end.
 //!
-//! Every other signed-artifact test writes the key into a copy after the
+//! The tests in `signed_artifact.rs` write the key into a copy after the
 //! link. These build the probe with `OXICRYPT_INTEGRITY_VERIFY_KEY_HEX` and
 //! with `OXICRYPT_INTEGRITY_VERIFY_KEY`, check that the artifact embeds
 //! exactly that key, sign it against the embedded key without touching the

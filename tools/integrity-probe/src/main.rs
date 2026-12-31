@@ -5,12 +5,14 @@
 //! module's own entry point** rather than through a helper. The
 //! distinction is the whole value of the probe: a test that calls the
 //! verifier directly proves the verifier works and says nothing about
-//! whether a booting module reaches it. Here the only call is
+//! whether a booting module reaches it. Here the verdict comes from
 //! `oxicrypt_module::initialize_with_tests`, which runs the test while
-//! the module is in `SelfTest` state — the same path every shipped front
-//! end takes.
+//! the module is in `SelfTest` state. The `oxi` command boots through the
+//! same function, and the C library through `initialize_with`, which that
+//! function wraps. Only `--relatch-probe` calls the verifier directly, and
+//! only after the boot.
 //!
-//! The exit code carries the status indicator (`AS10.18`), because an
+//! The exit code carries the status indicator (`AS10.08`), because an
 //! operator and a laboratory both need to distinguish "the module is
 //! corrupt" from "this environment cannot supply the module's bytes":
 //!
@@ -78,11 +80,9 @@ fn main() -> ExitCode {
     println!("slot-addr: {:#x}", oxicrypt_integrity::slot_address());
 
     // Verifies again after the boot. On an artifact whose boot failed, the
-    // module has latched its error state, so the second run is refused and
-    // reaches a different outcome, `Refused`; the indicator must still
-    // report the first outcome. It is the only way to observe the latch
-    // from outside: every other route produces the same verdict twice,
-    // which proves nothing.
+    // module has latched its error state, so this direct call is refused
+    // with `IntegrityError::Module`. A direct call records no outcome, so
+    // the indicator must still report what the boot recorded.
     let relatch = args.iter().any(|a| a == "--relatch-probe");
 
     let boot = oxicrypt_module::initialize_with_tests(tests, &[]);

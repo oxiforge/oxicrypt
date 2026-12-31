@@ -100,8 +100,9 @@ fn literal_offsets(text: &str, bases: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// The slot-relative literal offsets left in each probe: every slot read
-/// must go through a named, checked constant.
+/// No probe adds a number literal to one of the identifiers listed for it
+/// here, which name a slot's position. A slot read through any other name,
+/// such as `off` in `reservation.py`, is not looked at.
 #[test]
 fn no_probe_adds_a_literal_offset_to_a_slot() {
     for (name, bases) in [
@@ -202,7 +203,7 @@ fn extent_v2_probe_c_reads_the_current_slot_fields() {
         ],
     )
     .unwrap();
-    // Every slot read goes through those constants.
+    // No slot read through `slot_mem` or `k` adds a number literal instead.
     assert_eq!(
         literal_offsets(&text, &["slot_mem", "k"]),
         Vec::<String>::new()
