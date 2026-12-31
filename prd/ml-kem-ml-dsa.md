@@ -514,7 +514,7 @@ Columns: **Rust** is a counterpart in the `oxicrypt` crate. **Lengths** is that 
 | `oxi_ml_dsa_44_sign`, `oxi_ml_dsa_65_sign`, `oxi_ml_dsa_87_sign` | Y | N | Y | Y | n/a | in scope: retired, refuses until ABI 5, its wrapper is removed |
 | `oxi_ml_dsa_44_verify`, `oxi_ml_dsa_65_verify`, `oxi_ml_dsa_87_verify` | Y | N | Y | N | n/a | in scope: retired, refuses until ABI 5, its wrapper is removed |
 | `keygen_rbg`, `expand_key`, `encapsulate_rbg`, `decapsulate` of `pq.rs` (shared bodies) | n/a | N | Y | Y | N | in scope: replaced by the bodies of the handle functions |
-| `keygen_pair_rbg` of `pq.rs` | n/a | n/a | n/a | n/a | n/a | consistent: the body of the SLH-DSA functions, reviewed in `prd/slh-dsa-module-drawn-seeds.md` |
+| `keygen_pair_rbg` of `pq.rs` | n/a | n/a | n/a | n/a | n/a | consistent: the body of the SLH-DSA functions, reviewed in `prd/slh-dsa.md`, which removes it |
 | `array`, `admit` of `pq.rs` | n/a | n/a | n/a | n/a | n/a | consistent: private helpers, the length conversion and the service gate of the bodies above |
 | `oxi_test_corrupt_next_dk_ml_kem`, `oxi_test_corrupt_next_pk_ml_dsa` | n/a | n/a | n/a | n/a | n/a | consistent: test interface of `oxicrypt-test.h` |
 | `generate`, `generate_with_seed`, `generate_ephemeral`, `EncapsulationKey::from_bytes`, `EncapsulationKey::encapsulate`, `DecapsulationKey::import_seed`, `DecapsulationKey::import_expanded`, `DecapsulationKey::decapsulate`, `EphemeralDecapsulationKey::decapsulate` (added) | n/a | n/a | Y | Y | Y | consistent |
