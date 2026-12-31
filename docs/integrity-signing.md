@@ -380,7 +380,8 @@ file-backed (`FileBackedStatic`); `--show` prints that static's row.
 `filesize`. Which of them change under your identity and options is measured:
 code sign the dylib twice with the final identity and options, and give the
 signer the first result as `--reserved-against`. Each of the four fields that
-differs between the two becomes a hole; any other difference is refused.
+differs between the two becomes a hole; any other difference in the header and
+load commands is refused.
 
 ```bash
 LIB=target/release/liboxicrypt_ffi.dylib
@@ -487,8 +488,8 @@ DWARF uses an attribute form the signer does not read (`DwarfForm`); two
 located variables name one of the statics the module pins, or one variable
 names two of them (`DuplicateStatic`); a module static's address lies
 outside every section of the image (`StaticOutsideImage`); a module static
-is located by anything but a single `DW_OP_addr`, or a pinned static is not
-located in a writable section (`StaticUnlocated`); or a module static in a
+is located by anything but a single `DW_OP_addr`, or a pinned static
+the image needs is not located in a writable section (`StaticUnlocated`); or a module static in a
 writable section has a type that gives no size, an array's being its
 element's size times its count (`StaticUnsized`). A variable with no
 location, or marked as a declaration, has no storage and is not a module
@@ -507,11 +508,13 @@ static's row.
 
 `signtool` rewrites two fields inside the headers when it signs: the optional
 header's `CheckSum` and the Security directory entry, which locates the
-certificate table. Two `signtool` runs over the same bytes write the same
-`CheckSum`, so the reference is the image as linked: sign the image once with
-the final certificate and options, and give the integrity signer the linked
-image as `--reserved-against`. Each of the two fields that differs becomes a
-hole; any other difference before the certificate table is refused.
+certificate table. The reference is the image as linked, because one already
+signed shows only what differs between two signing runs: sign the image once
+with the final certificate and options, and give the integrity signer the
+linked image as `--reserved-against`. Each of the two fields that differs
+becomes a hole; any other difference before the certificate table is refused,
+except up to seven zero bytes of padding that one signed image has past the
+end of the other.
 
 ```bash
 DLL=target/release/oxicrypt_ffi.dll
@@ -613,8 +616,8 @@ signed with; [Release artifacts](#release-artifacts) describes how they are made
 **`oxi` does not sign itself, deliberately.** Self-signing would need the
 private key inside the binary it signs, where anyone holding the binary could
 read it and sign anything, so the signature would attest nothing. It would also
-link an executable-format parser into the very extent the integrity test
-protects, and it would let a binary that has just failed the check re-sign
+link the signer's executable-format parsers into the very extent the integrity
+test protects, and it would let a binary that has just failed the check re-sign
 itself into passing. Keeping the signer separate means the module never rewrites
 itself, which is both the simpler story and the true one.
 

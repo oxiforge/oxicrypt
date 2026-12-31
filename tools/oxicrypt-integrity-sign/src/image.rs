@@ -2,8 +2,9 @@
 //!
 //! Three executable formats share one output — a table of typed
 //! `(rva, file_off, len)` entries with the integrity slot removed — and
-//! the parts of that shared shape live here so no format module depends
-//! on another. What differs between formats is only *which* regions are
+//! the parts of that shared shape live here. (The module-statics report and
+//! the list of required statics, which all three also use, are in
+//! [`crate::elf`].) What differs between formats is only *which* regions are
 //! candidates and how they are typed; everything downstream is common.
 
 use oxicrypt_integrity::{
@@ -32,9 +33,9 @@ pub struct Layout {
     pub invariant_len: u64,
     /// Total file-backed bytes across every load segment.
     pub mapped_len: u64,
-    /// The image base the file was linked at, which a `Relative` word's
-    /// unslid value is relative to. Zero where the classifier emits no
-    /// `Relative` entry and does not read it.
+    /// The image base the file was linked at. The module subtracts it from
+    /// the base the image is loaded at to get the slide. Every classifier
+    /// records it, whether or not it emits a `Relative` entry.
     pub link_base: u64,
     /// Length of the file image the slot describes. It stops before the
     /// operating system's code-signature envelope: at a Mach-O
@@ -320,11 +321,11 @@ pub(crate) fn subtract(ranges: &[Range], cut_rva: u32, cut_len: u32) -> Result<V
 
 /// Rejects an extent that covers nothing.
 ///
-/// A signature over no image bytes says nothing about the image, so an
-/// artifact signed with an empty extent passes its own integrity test while
-/// proving nothing. The
+/// A signature over no image bytes says nothing about the image. The
 /// classifiers already refuse an image with no candidate region; this is the
-/// other way in — a candidate that the slot subtraction consumes entirely.
+/// other way in: a candidate that the slot subtraction consumes entirely.
+/// The slot decoder refuses an empty table too; refusing here names the
+/// cause.
 ///
 /// # Errors
 ///
@@ -342,9 +343,9 @@ pub(crate) fn ensure_non_empty(ranges: &[Range]) -> Result<(), String> {
 
 /// Rejects candidate regions that overlap in address space.
 ///
-/// The slot decoder refuses an unordered or overlapping table, so an image like
-/// this is caught eventually — but at the verifier, on an artifact the signer
-/// reported as signed. Refusing here names the cause instead.
+/// The slot decoder refuses an unordered or overlapping table, and the signer
+/// runs it over the slot before signing, so an image like this is refused
+/// either way. Refusing here names the cause.
 ///
 /// `ranges` must be sorted ascending by RVA.
 ///

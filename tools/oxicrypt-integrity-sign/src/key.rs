@@ -229,9 +229,9 @@ impl SigningKey {
 /// A description when `dir` is inside a git work tree, either file already
 /// exists, or a write fails.
 pub fn keygen(dir: &Path) -> Result<(PathBuf, PathBuf, [u8; 32]), String> {
-    // A `..` component is refused outright: `std::path::absolute` keeps it,
-    // so the nearest existing ancestor would not be the directory the path
-    // finally names.
+    // A `..` component is refused outright: on Unix `std::path::absolute`
+    // keeps it, so the nearest existing ancestor would not be the directory
+    // the path finally names.
     if dir
         .components()
         .any(|c| matches!(c, std::path::Component::ParentDir))
@@ -273,9 +273,13 @@ pub fn keygen(dir: &Path) -> Result<(PathBuf, PathBuf, [u8; 32]), String> {
     let fingerprint = key.fingerprint()?;
 
     // Both files are written under temporary names and synced, then linked
-    // into place public half first, so an interrupted run leaves no usable
-    // key file, the public half alone, or the whole pair: never a truncated
-    // private key, and never a private key without its public half.
+    // into place public half first, so a run that is killed leaves under the
+    // final names neither file, the public half alone, or the whole pair:
+    // never a truncated private key, and never a private key without its
+    // public half. It can leave temporary files, the seed's among them. In a
+    // later run in the same directory `remove_stale_temporaries` tries to
+    // clear those it finds stale, and reports a failure on stderr, but only
+    // once neither final name exists: until then that run is refused first.
     let tag = format!(".tmp-{}", std::process::id());
     let private_tmp = dir.join(format!("{SIGNING_KEY_FILE}{tag}"));
     let public_tmp = dir.join(format!("{VERIFY_KEY_FILE}{tag}"));

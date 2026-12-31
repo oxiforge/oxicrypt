@@ -2383,7 +2383,7 @@ types:
       description: File-backed bytes across every load segment.
     - name: link_base
       type: u64
-      description: The image base the file was linked at, which a Relative word's unslid value is relative to; zero where the classifier emits no Relative entry.
+      description: The image base the file was linked at, which the module subtracts from the base the image is loaded at to get the slide; recorded whether or not the classifier emits a Relative entry.
     - name: file_len
       type: u32
       description: Length of the file image the slot describes, stopping before a Mach-O code signature or a PE certificate table.
@@ -2416,10 +2416,10 @@ types:
       description: The loader to type an ELF image for, instead of the one its notes declare.
     - name: symbols
       type: "Option<&'a [u8]>"
-      description: The separated debug file's bytes, read for module statics when the image has been stripped.
+      description: The bytes of the separate file the module statics are read from — for an ELF image that has been stripped, the debug file its .gnu_debuglink names; for a Mach-O image, its dSYM; for a PE image, its program database.
     - name: reserved_against
       type: "Option<&'a [u8]>"
-      description: The reference the platform signer's writes are measured against (refused for ELF) — for a Mach-O image the same build after one codesign with the final identity and options, the image being signed the result of the next, each of the four envelope locator fields that differs typed as a hole; for a PE image the same build as linked, the image being signed the result of signtool with the final certificate and options, CheckSum and the Security directory entry typed as holes where they differ; any other difference refuses with ReservationDiff.
+      description: The reference the platform signer's writes are measured against (refused for ELF) — for a Mach-O image the same build after one codesign with the final identity and options, the image being signed the result of the next, each of the four envelope locator fields that differs typed as a hole; for a PE image the same build as linked, the image being signed the result of signtool with the final certificate and options, CheckSum and the Security directory entry typed as holes where they differ; any other difference in a Mach-O image's header and load commands, or before a PE image's certificate table, refuses with ReservationDiff, except, for a PE image, up to seven zero bytes of padding that one signed image has past the end of the other.
 
   - name: "elf::Loader"
     module: oxicrypt-integrity-sign
@@ -2462,10 +2462,10 @@ types:
       description: Of those, the file-backed ones holding initialised data, which are FileOnly.
     - name: rows
       type: 'Vec<StaticRow>'
-      description: The file-backed zero-initialised ones.
+      description: The file-backed ones that are zero-initialised or are among REQUIRED_STATICS, whatever those hold.
     - name: missing
       type: "Vec<&'static str>"
-      description: The required statics, of REQUIRED_STATICS, not found in writable non-RELRO memory; empty when each was found and checked.
+      description: The required statics, of REQUIRED_STATICS, not found in writable non-RELRO memory, one owned by the boot sequence's test listed only when links_boot_test finds that test; empty when each static the image must name was found and checked.
 
   - name: "elf::REQUIRED_STATICS"
     module: oxicrypt-integrity-sign
@@ -31081,7 +31081,7 @@ functions:
 
   - name: key::keygen
     module: oxicrypt-integrity-sign
-    description: Generate an ML-DSA-87 key pair and write it into a directory outside any git work tree — the 32-byte key-generation seed to integrity-signing.key with mode 0600, the 2,592-byte public key to integrity-verify.pub — never overwriting an existing pair.
+    description: Generate an ML-DSA-87 key pair and write it into a directory outside any git work tree — the 32-byte key-generation seed to integrity-signing.key, with mode 0600 on Unix, the 2,592-byte public key to integrity-verify.pub — never overwriting an existing pair.
     signature: 'pub fn keygen(dir: &Path) -> Result<(PathBuf, PathBuf, [u8; 32]), String>'
     returns:
       type: 'Result<(PathBuf, PathBuf, [u8; 32]), String>'
@@ -31107,7 +31107,7 @@ functions:
 
   - name: write_extent
     module: oxicrypt-integrity-sign
-    description: Write an arbitrary extent, as Plain entries, into an image's slot and sign it, separate from sign_image so a test can sign an image against an extent the classifier would never emit and thereby build the control proving the runtime stability probe can fail.
+    description: Write an arbitrary extent, as Plain entries, into an image's slot and sign it, separate from sign_image so a caller can sign an image against an extent the classifier would never emit.
     signature: 'pub fn write_extent(image: &mut [u8], layout: &image::Layout, ranges: &[Range], key: &SigningKey) -> Result<[u8; slot::SIG_LEN], String>'
     returns:
       type: 'Result<[u8; slot::SIG_LEN], String>'
@@ -31354,7 +31354,7 @@ functions:
 
   - name: "elf::classify"
     module: oxicrypt-integrity-sign
-    description: Derive an ELF64 image's typed extent for the loader its notes declare — every file-backed byte of every PT_LOAD typed from PT_DYNAMIC (read-only segments and RELRO Plain, RELA destinations and DT_DEBUG Hole, RELR destinations and glibc-adjusted .dynamic pointers Relative, other writable bytes FileOnly), with the integrity slot subtracted; refuses by name, among others, a PT_LOAD both writable and executable (WritableExecutable), APS2 packing, RELR on bionic, the x86-64 PLT-rewrite tags (PltRewrite), lazy binding, text and REL-form relocations, copy and unaccepted relocation types, misplaced relocation targets or PT_DYNAMIC, a .dynamic table outside Plain bytes, a SHT_DYNAMIC string section other than DT_STRTAB, and a TLS relocation against an undefined weak symbol, and refuses as malformed a .dynamic table that carries DT_FLAGS_1 or another single-valued tag twice; DT_DEBUG is a Hole only where the loader writes it.
+    description: Derive an ELF64 image's typed extent for the loader its notes declare — every file-backed byte of every PT_LOAD typed from PT_DYNAMIC (read-only segments and RELRO Plain, RELA destinations and DT_DEBUG Hole, RELR destinations and glibc-adjusted .dynamic pointers Relative, other writable bytes FileOnly), with the integrity slot subtracted; refuses by name, among others, a PT_LOAD both writable and executable (WritableExecutable), APS2 packing, RELR on bionic, the x86-64 PLT-rewrite tags (PltRewrite), lazy binding, text and REL-form relocations, copy relocations that write file-backed bytes or any under bionic, unaccepted relocation types, misplaced relocation targets or PT_DYNAMIC, a relocation, string, symbol, hash or DT_VERSYM table outside Plain bytes, a SHT_DYNAMIC string section other than DT_STRTAB, and, for glibc, a TLS relocation other than a TLS descriptor whose symbol is undefined and weak, and refuses as malformed a .dynamic table that carries DT_FLAGS_1 or another single-valued tag twice; DT_DEBUG is a Hole only where the loader writes it.
     signature: 'pub fn classify(bytes: &[u8]) -> Result<Layout, String>'
     returns:
       type: 'Result<Layout, String>'
@@ -31484,11 +31484,11 @@ functions:
 
   - name: "macho::module_statics"
     module: oxicrypt-integrity-sign
-    description: Name every zero-initialised module static a Mach-O image's file holds, from its own symbol table or from a dSYM whose LC_UUID is the image's (StaticsUnchecked otherwise), reading defined section symbols and N_STSYM debug-map entries — a symbol named oxicrypt in a writable, non-constant segment, sized to the next symbol in its section, file-backed when any byte lies below its segment's file size, zero-initialised when its section is zero-fill or its file bytes are zero with no fixup into it; the statics REQUIRED_STATICS pins are rows whenever any byte is file-backed.
+    description: Name every zero-initialised module static a Mach-O image's file holds, from its own symbol table or from a dSYM whose LC_UUID is the image's (StaticsUnchecked otherwise), reading defined section symbols and N_STSYM debug-map entries — a symbol named oxicrypt in a writable, non-constant segment, sized to the next symbol in its section, file-backed when any byte lies below its segment's file size, zero-initialised when no fixup writes into it and its section is zero-fill or its file bytes are zero; the statics REQUIRED_STATICS pins are rows whenever any byte is file-backed.
     signature: 'pub fn module_statics(bytes: &[u8], symbols: Option<&[u8]>) -> Result<Statics, String>'
     returns:
       type: "Result<Statics, String>"
-      description: The statics report, or a description beginning StaticsUnchecked when the image has no symbol table.
+      description: The statics report, or a description, beginning StaticsUnchecked when the file the symbols are read from has no symbol table or the dSYM's LC_UUID is not the image's.
     thread_safety: thread-safe
     security:
       constant_time: false
@@ -31628,7 +31628,7 @@ functions:
 
   - name: "pe::module_statics"
     module: oxicrypt-integrity-sign
-    description: Name every zero-initialised module static a PE32+ image's file holds, from the program database whose GUID and age are the ones the image's CodeView record names (StaticsUnchecked otherwise), reading its data and public symbols, or with no program database from the DWARF variables the image's own .debug_info names at DW_OP_addr locations, each under its linkage name and path and sized by its type (a definition under the names of the declaration it completes; refused as NoDwarf, DwarfForm, DuplicateStatic, StaticOutsideImage, StaticUnlocated or StaticUnsized when that DWARF cannot locate each pinned static by exactly one located variable, lets one variable stand for two pinned statics, locates a module static by anything but a lone DW_OP_addr, or gives a writable one no size) — a symbol named oxicrypt in a writable section, a PDB symbol sized to the next symbol in its section, file-backed when any byte lies inside the section's raw data, zero-initialised when those bytes are zero with no DIR64 relocation into them; the statics REQUIRED_STATICS pins, matched by mangled path or qualified name, are rows whenever any byte is file-backed.
+    description: Name every zero-initialised module static a PE32+ image's file holds, from the program database whose GUID and age are the ones the image's CodeView record names (StaticsUnchecked otherwise), reading its data and public symbols, or with no program database from the DWARF variables the image's own .debug_info names at DW_OP_addr locations, each under its linkage name and path and sized by its type (a definition under the names of the declaration it completes; refused as NoDwarf, DwarfForm, DuplicateStatic, StaticOutsideImage, StaticUnlocated or StaticUnsized when that DWARF cannot locate each pinned static the image needs by exactly one located variable, lets one variable stand for two pinned statics, locates a module static by anything but a lone DW_OP_addr, or gives a writable one no size) — a symbol named oxicrypt in a writable section, a PDB symbol sized to the next symbol in its section, file-backed when any byte lies inside the section's raw data, up to its VirtualSize when it declares one, zero-initialised when those bytes are zero with no DIR64 relocation into them; the statics REQUIRED_STATICS pins, matched by mangled path or qualified name, are rows whenever any byte is file-backed.
     signature: 'pub fn module_statics(bytes: &[u8], pdb: Option<&[u8]>) -> Result<Statics, String>'
     returns:
       type: "Result<Statics, String>"
@@ -37683,7 +37683,7 @@ constants:
     module: oxicrypt-integrity
     type: '&str'
     value: '"Module image integrity (ML-DSA-87 signature over the typed extent)"'
-    description: The integrity test's name in KATS, present in an artifact's read-only data exactly when the boot sequence's integrity test is linked; the signer reads it to decide which module statics the artifact must name.
+    description: The integrity test's name in KATS; the signer searches an artifact for it and takes its presence to mean that the boot sequence's integrity test is linked, which decides which module statics the artifact must name.
 
   - name: ML_DSA_CAST_NAME
     module: oxicrypt-integrity

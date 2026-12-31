@@ -5,10 +5,14 @@
 //! deliberately wrong extent, which the command-line tool has no business
 //! being able to produce.
 //!
-//! Everything here is **outside the cryptographic boundary**. It parses
-//! executable formats, which the module deliberately does not. It is not the
-//! module image, so it starts the module without the image check (see
-//! [`start_module`]).
+//! Everything here is **outside the cryptographic boundary**. It parses the
+//! executable formats and writes the typed extent, so that the module does
+//! not have to. The module reads format structures only on Apple platforms:
+//! a universal file's architecture table, to find the loaded image in its
+//! file, and, on x86_64, a loaded Mach-O image's header, load commands and
+//! export trie, to check an import bound to a resolver stub. This crate is
+//! not the module image, so it starts the module without the image check
+//! (see [`start_module`]).
 //!
 //! Signing writes a version-4 slot: the artifact's typed extent, the
 //! fingerprint of the verifying key the artifact embeds, and an ML-DSA-87
@@ -85,9 +89,10 @@ pub struct SignOptions<'a> {
     /// The loader to type an ELF image for, instead of the one its notes
     /// declare. Refused for a Mach-O or PE image.
     pub loader: Option<elf::Loader>,
-    /// The symbol table to read an ELF image's module statics from when the
-    /// image itself has been stripped: the separated debug file its
-    /// `.gnu_debuglink` names.
+    /// The separate file to read the image's module statics from: for an ELF
+    /// image that has been stripped, the debug file its `.gnu_debuglink`
+    /// names; for a Mach-O image, its dSYM; for a PE image, its program
+    /// database.
     pub symbols: Option<&'a [u8]>,
     /// The reference the operating system signer's writes are measured
     /// against. For a Mach-O image, the same build after one `codesign`
@@ -316,9 +321,9 @@ fn verify_for(image: &[u8], loader: Option<elf::Loader>) -> Result<[u8; 32], Str
     }
     // Authenticate first. Rebuilding the signed message needs only the
     // encoding of `Relative` words: an ELF or PE file word is its unslid
-    // value, so nothing of the image is classified until the signature has
-    // verified, and a changed byte is reported as `SignatureInvalid`, not as
-    // whatever the classifier would make of it.
+    // value, so an ELF or PE image is not classified until the signature has
+    // verified, and a changed program header, for one, is reported as
+    // `SignatureInvalid`, not as whatever the classifier would make of it.
     let elf = elf::is_elf64_le(image);
     let macho = macho::is_macho64_le(image);
     let pe = pe::is_pe32plus(image);
@@ -572,17 +577,20 @@ fn pdb_symbols(path: &std::path::Path, bytes: &[u8]) -> Result<Option<Vec<u8>>, 
     Ok(Some(pdb))
 }
 
-/// The module statics of an ELF image, read from its own symbol table or,
-/// when it has none, from `symbols`; of a Mach-O image, from `symbols`, its
-/// dSYM, when given, else from its own symbol table; of a PE image, from
-/// `symbols`, its program database, when given, else from the image's own
-/// DWARF.
+/// The module statics of an ELF image, read from its own symbol table while
+/// that table holds a local data object, else from `symbols`, its debug
+/// file, when given, else from whatever symbol table the image has; of a
+/// Mach-O image, from `symbols`, its dSYM, when given, else from its own
+/// symbol table; of a PE image, from `symbols`, its program database, when
+/// given, else from the image's own DWARF.
 ///
 /// # Errors
 ///
-/// `StaticsUnchecked` when neither carries a symbol table, or a description
-/// when either is malformed. For a PE image read from its DWARF, the
-/// refusals [`pe::module_statics`] names.
+/// `StaticsUnchecked` when the file the statics are to be read from carries
+/// no symbol table, or `symbols` is read and is not the image's own debug
+/// file, dSYM or program database; or a description when either is
+/// malformed. For a PE image read without a program database, the refusals
+/// [`pe::module_statics`] names.
 pub fn module_statics(
     image: &[u8],
     symbols: Option<&[u8]>,
@@ -688,10 +696,11 @@ fn refuse_file_backed_statics(
 /// Writes an arbitrary extent, as `Plain` entries, into an image's slot and
 /// signs it.
 ///
-/// Separate from [`sign_image`] so a test can sign an image against an
-/// extent the classifier would never emit. That is the only way to build the
-/// control which proves the stability probe can fail: an extent widened to
-/// cover a region the loader rewrites must be rejected at runtime.
+/// Separate from [`sign_image`] so a caller can sign an image against an
+/// extent the classifier would never emit. `integrity-probe`'s tests do the
+/// same through [`write_entries`], as the control for their
+/// relocation-stability test: an extent that hashes words the loader
+/// rewrites as `Plain` must be rejected at runtime.
 ///
 /// # Errors
 ///
@@ -717,10 +726,10 @@ pub struct SlotBudget {
     pub string_table: usize,
     /// Stored entries that fit beside that string table.
     pub capacity: usize,
-    /// Whether the slot signing would write encodes and parses back as
-    /// given: the table and the string table fit, the expanded table is
-    /// within `MAX_EXPANDED`, and every entry and the canonical form are
-    /// accepted. `None` when it is not, with the reason.
+    /// Why signing would refuse the slot, or `None` when it would accept it.
+    /// It accepts a slot that encodes and parses back as given: the table
+    /// and the string table fit, the expanded table is within
+    /// `MAX_EXPANDED`, and every entry and the canonical form are accepted.
     pub refused: Option<String>,
 }
 
@@ -906,12 +915,13 @@ mod tests {
 
     /// An image that a slot can describe: the ELF fixture, on every host.
     ///
-    /// Not this test binary's own bytes: an unoptimised ELF test binary's
-    /// RELRO interleaves more relocated words than the slot's table can
-    /// list, a Mach-O test binary is linked with whatever fixup encoding its
-    /// deployment target defaults to, and a PE test binary's statics are
-    /// checked from a program database built for it (an optimised library or
-    /// executable fits, and `integrity-probe` signs and runs one end to end).
+    /// Not this test binary's own bytes: an ELF test binary holds the boot
+    /// integrity test's name as fixture data without the status that test
+    /// records, which the signer refuses; a Mach-O test binary is linked with
+    /// whatever fixup encoding its deployment target defaults to; and a PE
+    /// test binary's statics are checked from a program database built for
+    /// it. `integrity-probe`'s tests sign and run a linked ELF executable end
+    /// to end.
     fn fixture_image() -> Vec<u8> {
         elf::tests::Fixture::new().build()
     }
@@ -1145,8 +1155,8 @@ mod tests {
         assert!(verify_image(&img).is_ok());
     }
 
-    /// A loader override reaches every step: signing, the statics check, the
-    /// read-back and `--verify`. A bionic-noted image using RELR, which the
+    /// A loader override reaches signing, the signer's check of its own
+    /// output and `--verify`. A bionic-noted image using RELR, which the
     /// bionic typing refuses, signs for glibc when told to.
     #[test]
     fn a_loader_override_reaches_signing_and_verification() {
@@ -1249,7 +1259,8 @@ mod tests {
         sign_image_with(&mut stripped, test_key(), &with_debug).unwrap();
         assert!(verify_image(&stripped).is_ok());
 
-        // A symbol table naming no module static proves nothing.
+        // A required static whose symbol lies outside writable memory counts
+        // as missing.
         let mut f = elf::tests::Fixture::new();
         f.static_va = 0x10;
         let err = sign_image(&mut f.build(), test_key()).unwrap_err();

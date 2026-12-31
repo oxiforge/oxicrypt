@@ -454,7 +454,7 @@ pub(crate) mod tests {
         let mut long = record(S_PUB32, 1, 0, "x");
         long[0] = 0xf0;
         assert!(parse(&pdb([1; 16], 1, &long, &[])).is_err());
-        // A file cut short of its streams' blocks.
+        // A file cut short of the blocks it declares.
         assert!(parse(&good[..good.len() - 512]).is_err());
     }
 
@@ -469,9 +469,8 @@ pub(crate) mod tests {
     }
 
     /// The superblock's block count bounds every block and every stream: a
-    /// directory naming one block many times for a stream far larger than
-    /// the file is refused before anything is allocated for it, and a block
-    /// past the count is refused.
+    /// stream declared far larger than the file is refused before anything
+    /// is allocated for it, and a block past the count is refused.
     #[test]
     fn the_declared_block_count_bounds_every_block_and_stream() {
         let good = pdb([1; 16], 1, &record(S_PUB32, 1, 0, "x"), &[]);
@@ -480,7 +479,7 @@ pub(crate) mod tests {
         let dir_block =
             u32::from_le_bytes(good[map * BLOCK..map * BLOCK + 4].try_into().unwrap()) as usize;
         let dir = dir_block * BLOCK;
-        // Stream 4 (the global records) declared 1 GiB, its blocks repeated.
+        // Stream 4 (the global records) declared 1 GiB.
         let mut huge = good.clone();
         huge[dir + 4 + 4 * 4..dir + 4 + 4 * 5].copy_from_slice(&(1u32 << 30).to_le_bytes());
         let err = parse(&huge).unwrap_err();
@@ -496,7 +495,7 @@ pub(crate) mod tests {
                 .unwrap_err()
                 .contains("more than the file holds")
         );
-        // A count that leaves out the last block, which a stream uses.
+        // A count that leaves out the last block, which holds the directory.
         let mut short = good.clone();
         short[40..44].copy_from_slice(&((num_blocks - 1) as u32).to_le_bytes());
         assert!(parse(&short).is_err());

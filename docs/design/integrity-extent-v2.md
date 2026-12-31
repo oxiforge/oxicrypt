@@ -141,10 +141,11 @@ relocations, `COPY` relocations under bionic (which refuses to load them) and
 under glibc when the destination is file-backed (a destination in zero-fill is
 not a file byte and needs no entry), relocation types outside the accepted set, a relocation destination in
 read-only bytes, overlapping relocations, a `PT_DYNAMIC` whose placement or
-`PF_W` disagrees with its segment, a table `.dynamic` names that lies
-outside `Plain` bytes, and, under glibc, a TLS relocation against an
-undefined weak symbol, whose word glibc may leave unwritten. bionic writes
-that word in every case, so under bionic it is a `Hole`.
+`PF_W` disagrees with its segment, a relocation, string, symbol, hash or
+`DT_VERSYM` table `.dynamic` names that lies outside `Plain` bytes, and, under glibc, a TLS relocation other than
+`TLSDESC` against an undefined weak symbol, whose word glibc may leave
+unwritten. bionic writes that word in every case, so under bionic it is a
+`Hole`.
 
 ### Mach-O (the `.dylib` form, arm64 and x86_64)
 
@@ -174,9 +175,9 @@ the weak flag.
 fixed per architecture. `--reserved-against <reference>` names a copy of the
 same artifact code signed once more by the same identity and options; the
 signer compares the two, each of the four fields that differs becomes a
-`Hole`, each that does not stays `Plain`, and any other difference is refused.
-Without a reference all four are `Plain`. `--show` prints which fields an
-artifact carries as holes.
+`Hole`, each that does not stays `Plain`, and any other difference in the
+header and load commands is refused. Without a reference all four are `Plain`.
+`--show` prints which fields an artifact carries as holes.
 The signing order is: link, `codesign` twice, integrity-sign against the first
 as reference, `codesign` again, then `--verify`.
 
@@ -204,18 +205,20 @@ configuration.
 
 Every import descriptor must carry a zero `TimeDateStamp` and a lookup table,
 so each thunk the loader writes is named by a signed lookup-table entry. A
-thunk edited on disk is overwritten at load and changes nothing; an edit of
-what names it changes signed bytes. The signed image ends at the certificate
+thunk edited on disk is overwritten at load and changes nothing; an edit of a
+lookup table changes signed bytes, and so does an edit of a name or a
+descriptor that no thunk overlaps. The signed image ends at the certificate
 table, where Authenticode appends its signature, and Authenticode signing
 follows integrity signing.
 
 `CheckSum` and the Security directory entry are measured against a different
-reference than on Mach-O. Two `signtool` runs over the same bytes write the
-same `CheckSum`, so a signed-versus-signed comparison cannot show it changing.
+reference than on Mach-O. A signed-versus-signed comparison shows only what
+differs between two signing runs, not what signing changes in the linked image.
 The reference is the image as linked, before `signtool`, compared with the
 artifact after `signtool` with the final certificate and options: each of the
 two fields that differs becomes a `Hole`, and any other difference before the
-certificate table is refused.
+certificate table is refused, except up to seven zero bytes of padding that one
+signed image has past the end of the other.
 
 Refused: any machine but x86_64, misaligned or overlapping geometry, base
 relocations other than `DIR64`, a relocation outside the file-backed bytes,
@@ -245,9 +248,11 @@ program database and carries no DWARF or whose DWARF is malformed,
 `DwarfForm` a form it does not read, `DuplicateStatic` a pinned static named
 twice, `StaticOutsideImage` a module static outside every section,
 `StaticUnlocated` a module static located by anything but a single
-`DW_OP_addr` or a pinned static not located in a writable section, and
+`DW_OP_addr` or a pinned static the artifact needs not located in a writable
+section, and
 `StaticUnsized` a module static in writable memory whose type gives no size.
-For the four pinned statics this coverage holds unconditionally: each must
+For the pinned statics the artifact needs, this coverage holds
+unconditionally: each must
 be named by exactly one located DWARF entry, at a single `DW_OP_addr` in a
 writable section, and anything else is refused. For the other module
 statics it rests on two assumptions the reader cannot detect a breach of:
@@ -319,7 +324,8 @@ pre-hash saves nothing and would add code to the module.
 
 **The private key** is the 32-byte seed `ξ` from which ML-DSA.KeyGen derives
 the pair. `--keygen` draws it from the approved DRBG seeded by the operating
-system, writes it `0600` as `integrity-signing.key`, and writes the 2,592-byte
+system, writes it as `integrity-signing.key`, with mode `0600` on Unix, and
+writes the 2,592-byte
 public key as `integrity-verify.pub`. Reading a key runs a pairwise
 consistency test.
 
@@ -374,11 +380,14 @@ process restarts, and a self-test that unwinds leaves the module in `Error`.
 ## Runtime routes
 
 The verifier does not parse the artifact's executable format: it reads the
-entries the signed table gives it. The one exception is on Darwin x86_64,
-where a `Bind` word bound to a resolver stub is checked by walking the export
-tries and re-exports of the loaded libraries, read from their `__LINKEDIT` as
-loaded (see `Bind` above). Every read goes through `oxicrypt-imageread`, the one crate that makes the system calls, so
-`oxicrypt-integrity` keeps `#![forbid(unsafe_code)]`.
+entries the signed table gives it. There are two exceptions, both on Darwin.
+On x86_64, a `Bind` word bound to a resolver stub is checked by walking the
+export tries and re-exports of the loaded libraries, read from their
+`__LINKEDIT` as loaded (see `Bind` above). On either architecture, the file
+route reads a universal file's architecture table, to find the slice that is
+the loaded image. Files are read through the standard library, and every
+other system call is in `oxicrypt-imageread`, so `oxicrypt-integrity` keeps
+`#![forbid(unsafe_code)]`.
 
 | Operational environment | Memory route | File route (`FileOnly`) | `Bind` resolution |
 |---|---|---|---|
@@ -444,7 +453,8 @@ Besides the per-format refusals above, `oxicrypt-integrity-sign --sign`:
 - refuses a PE artifact whose statics it reads from DWARF, with no program
   database beside it, as `NoDwarf`, `DwarfForm`, `DuplicateStatic`,
   `StaticOutsideImage`, `StaticUnlocated` or `StaticUnsized` when that DWARF
-  does not locate each module static exactly and each pinned static once;
+  does not locate each module static exactly and each pinned static the
+  artifact needs once;
 - never generates a key implicitly and never embeds a default.
 
 It writes the signed copy beside the artifact, verifies it, and only then

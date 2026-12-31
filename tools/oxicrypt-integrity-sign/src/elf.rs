@@ -2,9 +2,10 @@
 //! bionic.
 //!
 //! This is the *signer's* half of the design, and it is deliberately
-//! outside the cryptographic boundary. Format knowledge (what a program
-//! header is, which words a loader writes) lives here and nowhere else. The
-//! module itself reads only the typed table this module produces.
+//! outside the cryptographic boundary. ELF knowledge (what a program header
+//! is, which words a loader writes) lives here and not in the module: for an
+//! ELF image the module reads the typed table made here and the bytes it
+//! names, and no ELF structure.
 //!
 //! # The rule
 //!
@@ -20,7 +21,7 @@
 //! | `PT_GNU_RELRO`'s file-backed bytes | `Plain`, except the words below |
 //! | `RELA` and `JMPREL` destinations in RELRO | `Hole` (16 bytes for `TLSDESC`) |
 //! | `RELR` destinations in RELRO (glibc only) | `Relative` |
-//! | `.dynamic` `d_val` of `DT_DEBUG` | `Hole` |
+//! | `.dynamic` `d_val` of `DT_DEBUG`, where the loader writes it | `Hole` |
 //! | `.dynamic` pointer `d_val`s glibc adjusts in place | `Relative` |
 //! | every other file-backed byte of a writable `PT_LOAD` | `FileOnly` |
 //!
@@ -54,14 +55,18 @@
 //! glibc), `PltRewrite` (the x86-64 PLT-rewrite tags `-z mark-plt` emits),
 //! `LazyBinding` (no `BIND_NOW`), `TextRelocations`, `RelForm` (`REL`-form
 //! relocations), `RelocationType` (a type outside the accepted set),
-//! `CopyRelocation`, `RelocationTarget` (a destination in read-only bytes, in
-//! `.dynamic`, or outside the image), `RelocationOverlap`, `DynamicPlacement`
-//! (`PT_DYNAMIC` outside typed bytes, or its `PF_W` disagreeing with its
-//! segment's), `DynamicStrtab` (the `SHT_DYNAMIC` section's string table is
-//! not exactly `[DT_STRTAB, DT_STRTAB + DT_STRSZ)`; bionic reads it),
-//! `WeakTlsRelocation` (under glibc, a TLS relocation whose symbol is
-//! undefined and weak, which glibc may leave unwritten), and `TableNotCovered` (a table
-//! `.dynamic` names lies outside `Plain` bytes).
+//! `CopyRelocation` (one that writes file-backed bytes, or any under
+//! bionic), `RelocationTarget` (a destination in read-only bytes, in
+//! `.dynamic`, outside the image, or straddling the end of its region),
+//! `RelocationOverlap`, `DynamicPlacement` (`PT_DYNAMIC` outside `Plain`
+//! bytes or not at the file offset its segment maps, or its `PF_W`
+//! disagreeing with its segment's), `DynamicStrtab` (the `SHT_DYNAMIC`
+//! section's string table is not exactly `[DT_STRTAB, DT_STRTAB +
+//! DT_STRSZ)`; bionic reads it), `WeakTlsRelocation` (under glibc, a TLS
+//! relocation other than `TLSDESC` whose symbol is undefined and weak, which
+//! glibc may leave unwritten), and `TableNotCovered` (a relocation, string,
+//! symbol, hash or `DT_VERSYM` table that `.dynamic` names lies outside
+//! `Plain` bytes).
 //!
 //! The file-backed module statics check ([`module_statics`]) is separate,
 //! because it needs a symbol table that a stripped artifact no longer has.
@@ -586,7 +591,8 @@ struct Word {
     copy: bool,
 }
 
-/// The bytes of the table `.dynamic` names at `tag`, `size` bytes long.
+/// The file's bytes for the `size` bytes at address `va`; `name` is what a
+/// refusal calls them.
 fn table<'a>(
     bytes: &'a [u8],
     h: &Headers,
@@ -841,7 +847,9 @@ fn regions(h: &Headers, relro: Option<(u64, u64)>) -> Vec<Region> {
 }
 
 /// Places each word in its region: kept in a `Plain` region, dropped in a
-/// `FileOnly` region or in zero-fill, refused anywhere else.
+/// `FileOnly` region or in zero-fill, refused anywhere else. A relocation
+/// into a read-only segment or into `.dynamic` is refused, and so is a copy
+/// relocation into any file-backed bytes.
 fn place_words(
     h: &Headers,
     d: &Dynamic,
@@ -1041,7 +1049,7 @@ fn typed(bytes: &[u8], loader: Option<Loader>) -> Result<Layout, String> {
         .map(|p| (p.vaddr, p.vaddr.saturating_add(p.memsz)));
     let regions = regions(&h, relro);
 
-    // PT_DYNAMIC lies in typed bytes, and its own PF_W agrees with its
+    // PT_DYNAMIC lies in Plain bytes, and its own PF_W agrees with its
     // segment's: glibc decides whether to adjust .dynamic from the former.
     let dyn_end = d.phdr.vaddr.saturating_add(d.phdr.filesz);
     let in_plain = regions
@@ -1131,13 +1139,14 @@ fn typed(bytes: &[u8], loader: Option<Loader>) -> Result<Layout, String> {
         ));
     }
 
-    // Every table .dynamic names is read by the loader: it must be Plain.
-    // The tables .dynamic gives a size for are checked over that size. The
-    // symbol, hash and version tables have no size tag, and deriving one
-    // means trusting the very table being checked; they are required to
-    // start in a read-only segment instead, every byte of which from there
-    // to the segment's end is Plain (the slot aside), so the whole table is
-    // covered whatever its length.
+    // The relocation, string, symbol, hash and DT_VERSYM tables .dynamic
+    // names are read by the loader: they must be Plain. The tables .dynamic
+    // gives a size for are checked over that size. The symbol, hash and
+    // version tables have no size tag, and deriving one means trusting the
+    // very table being checked; they are required to start in a read-only
+    // segment instead, every file-backed byte of which from there on is
+    // Plain (the slot aside), so such a table is covered as far as its
+    // segment's file bytes reach.
     let rva_of = |va: u64| va.checked_sub(h.image_base);
     for (name, tag, len) in [
         ("DT_RELA", DT_RELA, d.get(DT_RELASZ)),
@@ -1194,10 +1203,9 @@ fn typed(bytes: &[u8], loader: Option<Loader>) -> Result<Layout, String> {
 /// The ranges the loader may write to: every writable `PT_LOAD`'s
 /// file-backed bytes.
 ///
-/// Exposed for the control that proves the runtime test can fail: an
-/// extent that hashes one of these as `Plain` must be rejected at runtime,
-/// because the loader has rewritten some of those bytes and they no longer
-/// match the file.
+/// An extent that hashes one of these as `Plain` is one the runtime test
+/// must reject wherever the loader has rewritten some of those bytes, since
+/// they no longer match the file.
 ///
 /// # Errors
 ///
@@ -1242,9 +1250,10 @@ pub struct Statics {
     /// The file-backed ones an edit of the file could preset: every
     /// zero-initialised one, and each pinned static whatever it holds.
     pub rows: Vec<StaticRow>,
-    /// The module statics that hold its state and must be in the symbol
-    /// table, of which none was found in writable, non-RELRO memory: an empty
-    /// list means each was found and checked.
+    /// The required statics ([`REQUIRED_STATICS`]) not found in writable,
+    /// non-RELRO memory. One owned by the boot sequence's test is listed
+    /// only when the image links that test ([`links_boot_test`]). An empty
+    /// list means each static this image must name was found and checked.
     pub missing: Vec<&'static str>,
 }
 
@@ -1255,13 +1264,12 @@ pub struct Statics {
 ///
 /// The module's state and the records that the algorithm tests of the
 /// integrity group (ML-DSA-87 and SHA-256) passed are read by the integrity
-/// test itself, which is
-/// what keeps the slot in a linked artifact. The integrity status is
-/// written only by the boot sequence's test, whose name in the test
-/// inventory is in the image's read-only bytes exactly when that test is
-/// linked; an artifact that calls the integrity test without the boot
-/// sequence does not link the status at all. Neither the slot nor that name
-/// can be removed by stripping symbols.
+/// test itself, which is what keeps the slot in a linked artifact. The
+/// integrity status is written only by the boot sequence's test, so it is
+/// required only when that test's name, as the test inventory spells it, is
+/// found in the image ([`links_boot_test`]); an artifact that calls the
+/// integrity test without the boot sequence need not carry the status.
+/// Neither the slot nor that name can be removed by stripping symbols.
 pub const REQUIRED_STATICS: [(&str, &str, bool); 4] = [
     ("oxicrypt_module::STATE", "15oxicrypt_module5STATE", false),
     (
@@ -1286,8 +1294,8 @@ const BOOT_TEST_NAME_LEN: usize = oxicrypt_integrity::INTEGRITY_TEST_NAME.len();
 
 /// The boot integrity test's name, masked at compile time; the indexing is
 /// bounded by the array's own length, checked by the compiler. The signer
-/// links `oxicrypt-integrity` too, and keeping only this copy means its own
-/// image never carries the name it looks for.
+/// links `oxicrypt-integrity` too, and the masked copy keeps the pattern
+/// searched for from being an occurrence of the name in its own image.
 #[allow(
     clippy::indexing_slicing,
     reason = "constant evaluation over a fixed length; an out-of-range index fails the build"
@@ -1303,8 +1311,8 @@ const BOOT_TEST_NAME_MASKED: [u8; BOOT_TEST_NAME_LEN] = {
     out
 };
 
-/// Whether the image links the boot sequence's integrity test: its name in
-/// the test inventory is in the image's read-only bytes.
+/// Whether the image links the boot sequence's integrity test, judged by its
+/// name in the test inventory appearing anywhere in the file.
 #[must_use]
 pub fn links_boot_test(image: &[u8]) -> bool {
     image.windows(BOOT_TEST_NAME_LEN).any(|w| {
@@ -1401,15 +1409,15 @@ pub fn debuglink_crc(bytes: &[u8]) -> u32 {
 
 /// Names every zero-initialised module static the image's file holds.
 ///
-/// The pre-operational tests run inside module initialisation, which the
-/// service gates skip once the module state says the tests have run. A
-/// zero-initialised static that the loader maps from the file rather than
-/// from zero-fill could be preset by an edit of the file, so an image with
-/// one must not be signed.
+/// The service gates admit a call once the module state says the
+/// pre-operational tests have passed. A zero-initialised static that the
+/// loader maps from the file rather than from zero-fill could be preset by
+/// an edit of the file, so an image with one must not be signed.
 ///
 /// The statics [`REQUIRED_STATICS`] pins are rows whenever any byte is
-/// file-backed, whatever the file holds there: the module reads them before
-/// deciding whether to run its tests.
+/// file-backed, whatever the file holds there: they record the module's
+/// state and which of its tests have run or passed, so no preset value of
+/// them can be trusted.
 ///
 /// A module static is a defined `STT_OBJECT` symbol whose name contains
 /// `oxicrypt` (every boundary crate's mangled names do), in a writable
@@ -1518,9 +1526,9 @@ pub fn module_statics(
         let relocated = written
             .iter()
             .any(|w| w.va < value.saturating_add(size) && w.va.saturating_add(w.len) > value);
-        // A gate static the module reads before deciding to run its tests
-        // must come from zero-fill whatever the file holds: an edit could set
-        // any value, not only a zero one.
+        // A pinned static, which records the module's state or a test's
+        // outcome, must come from zero-fill whatever the file holds: an edit
+        // could set any value, not only a zero one.
         if !pinned && (relocated || bytes.iter().any(|&b| b != 0)) {
             initialised = initialised.saturating_add(1);
             continue;
@@ -1612,7 +1620,7 @@ pub(crate) mod tests {
         pub(crate) static_initialised: bool,
         /// The static's address; past `p_filesz` makes it zero-fill.
         pub(crate) static_va: u64,
-        /// Section headers; `None` builds an image without them.
+        /// Section headers; `false` builds an image without them.
         pub(crate) sections: bool,
         /// A section string table that disagrees with DT_STRTAB.
         /// Offsets added to the `SHT_DYNAMIC` string section's address, file
@@ -1989,11 +1997,11 @@ pub(crate) mod tests {
         }
     }
 
-    /// The glibc typing: RELA destinations in RELRO are holes (16 bytes for
-    /// a TLS descriptor), RELR destinations and the adjusted `.dynamic`
-    /// pointers are `Relative`, `DT_DEBUG`'s value is a hole, the rest of
-    /// RELRO is `Plain`, `.data` is `FileOnly` with nothing inside it, and
-    /// every file-backed byte but the slot is covered once.
+    /// The glibc typing of a library: RELA destinations in RELRO are holes
+    /// (16 bytes for a TLS descriptor), RELR destinations and the adjusted
+    /// `.dynamic` pointers are `Relative`, the rest of RELRO is `Plain`,
+    /// `DT_DEBUG`'s value included, `.data` is `FileOnly` with nothing inside
+    /// it, and every file-backed byte but the slot is covered once.
     #[test]
     fn glibc_typing_covers_every_file_backed_byte_once() {
         let img = Fixture::new().build();
@@ -2199,9 +2207,9 @@ pub(crate) mod tests {
         );
     }
 
-    /// A read-only `.dynamic` is not adjusted by glibc, so its pointers are
-    /// `Plain`; a `PT_DYNAMIC` whose `PF_W` disagrees with its segment is
-    /// refused.
+    /// A `PT_DYNAMIC` whose `PF_W` disagrees with its segment is refused. In
+    /// a writable one, a zero `DT_GNU_HASH` is still `Relative` and a zero
+    /// `DT_RELA` is `Plain`.
     #[test]
     fn dynamic_flags_decide_its_typing_and_a_disagreement_is_refused() {
         let mut f = Fixture::new();
@@ -2358,7 +2366,7 @@ pub(crate) mod tests {
         refused(&f, "DynamicStrtab");
     }
 
-    /// Every table `.dynamic` names must lie in `Plain` bytes.
+    /// A `DT_SYMTAB` that points into `FileOnly` bytes is refused.
     #[test]
     fn a_table_outside_plain_bytes_is_refused() {
         let mut f = Fixture::new();
@@ -2375,9 +2383,10 @@ pub(crate) mod tests {
         refused(&f, "DynamicPlacement");
     }
 
-    /// The statics row: a zero static in the file's bytes is a row, an
-    /// initialised one or one in zero-fill is not, and a static written by a
-    /// relocation is initialised.
+    /// The statics row: a pinned static with a file-backed byte is a row
+    /// whatever the file holds and whether or not a relocation writes it; any
+    /// other module static that is non-zero or written by a relocation is
+    /// not, and neither is any static in zero-fill.
     #[test]
     fn the_file_backed_statics_row_names_zero_statics_and_every_pinned_one() {
         let mut f = Fixture::new();

@@ -1,9 +1,9 @@
-//! Synthetic PE32+ images: one per shape the classifier must type or
-//! refuse.
+//! Synthetic PE32+ images, and what the classifier types or refuses in
+//! each.
 //!
-//! Synthetic because the shapes that decide this classifier (a bound
-//! descriptor, an XFG-enabled image, a zero-initialised static inside
-//! `.data`'s raw data) cannot be produced by asking a linker nicely.
+//! Synthetic so that each shape (a bound descriptor, an XFG-enabled image, a
+//! zero-initialised static inside `.data`'s raw data) is set byte by byte and
+//! needs no Windows linker.
 
 use oxicrypt_integrity::slot::{BindRecord, EntryKind};
 use oxicrypt_integrity::{SLOT_FOOTER_MAGIC, SLOT_HEADER_MAGIC, SLOT_SIZE};
@@ -29,7 +29,7 @@ const HEADERS: u32 = 0x400;
 /// `IMAGE_SCN_MEM_READ`.
 const READ: u32 = 0x4000_0000;
 
-/// Sections: name, RVA, virtual size, raw offset, raw size, characteristics.
+/// Sections, each as RVA, virtual size, raw offset and raw size.
 const TEXT: (u32, u32, u32, u32) = (0x1000, 0x3000, 0x400, 0x3000);
 const RDATA: (u32, u32, u32, u32) = (0x4000, 0x14000, 0x3400, 0x14000);
 const DATA: (u32, u32, u32, u32) = (0x18000, 0x1000, 0x17400, 0x200);
@@ -65,8 +65,7 @@ const DELAY_NAMES: u32 = 0x4e80;
 const BOUND: u32 = 0x4f00;
 const SLOT_AT: u32 = 0x6000;
 
-/// `.data` offsets: an initialised module static, a relocated word, and the
-/// two pinned statics, past the raw data unless `state_in_file`.
+/// RVAs in `.data`: an initialised module static and a relocated word.
 const DATA_INIT: u32 = 0x18020;
 const DATA_RELOCATED: u32 = 0x18010;
 
@@ -92,7 +91,7 @@ struct Fixture {
     tls_directory: bool,
     /// The certificate table, appended at the end of the file.
     certificate: bool,
-    /// `STATE` inside `.data`'s raw data rather than past it.
+    /// `STATE` inside `.data`'s raw data rather than in `.zbss`.
     state_in_file: bool,
     /// The import descriptors in the reverse of their thunk arrays'
     /// address order, as an MSVC link lays them out.
@@ -655,8 +654,9 @@ fn refusals_are_named() {
     assert!(classify(&Fixture::new().build()).is_ok());
 }
 
-/// The image is refused when an edit of `at` to `value` (little-endian,
-/// its width) is refused with `name`; the control is the unedited image.
+/// Asserts that `img` with `value` written at file offset `at` is refused
+/// with an error beginning with `name`. That the unedited image is accepted
+/// is the caller's to check.
 fn refused_with(img: &[u8], at: usize, value: &[u8], name: &str) {
     let mut t = img.to_vec();
     t[at..at + value.len()].copy_from_slice(value);
@@ -1056,7 +1056,8 @@ fn the_statics_come_from_the_pdb_the_image_names() {
         err.starts_with("StaticsUnchecked") && err.contains("oxicrypt_module::STATE"),
         "{err}"
     );
-    // Control: the same records one byte inside the section are found.
+    // Control: the same records, with STATE eight bytes before the section's
+    // end, are found.
     let mut inside = record(S_LDATA32, 6, 0, "oxicrypt_integrity::LAST_STATUS");
     inside.extend(record(
         S_LDATA32,

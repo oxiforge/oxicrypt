@@ -21,8 +21,10 @@
 //! leading `_` removed, the import's addend plus the word's, and the weak
 //! flag) is in the slot's string table, which the signature covers, and the
 //! module checks the loaded word against the resolver. The slot's
-//! `file_len` is `dataoff`: `codesign` rewrites or grows only what lies at
-//! or beyond it.
+//! `file_len` is `dataoff`, or the file's length when the image has no
+//! `LC_CODE_SIGNATURE`: what lies at or beyond `dataoff` is `codesign`'s to
+//! rewrite or grow, and before it `codesign` rewrites only the locator
+//! fields below.
 //!
 //! # Envelope locator holes
 //!
@@ -43,15 +45,21 @@
 //! linked with chained fixups), `LazyPointers` (`__la_symbol_ptr`,
 //! `__nl_symbol_ptr` or a lazy pointer section), `Arm64e` (the `arm64e`
 //! subtype or a pointer-authenticated chain format), `PointerFormat` (any
-//! chain format but `DYLD_CHAINED_PTR_64` and `DYLD_CHAINED_PTR_64_OFFSET`),
-//! `SpecialOrdinal` (a bind through the image itself, the main executable,
-//! flat or weak lookup), `ChainInvalid` (a chain that leaves its page or
-//! segment, revisits or overlaps a word, or carries reserved bits),
-//! `FixupTarget` (a fixup outside a writable segment), `ClassicRelocations`,
+//! chain format but `DYLD_CHAINED_PTR_64` and `DYLD_CHAINED_PTR_64_OFFSET`,
+//! or segments that use different ones), `SpecialOrdinal` (a bind through
+//! the image itself, the main executable, flat or weak lookup),
+//! `ChainInvalid` (a fixups version, import format, symbol compression or
+//! page size this signer does not support, a multi-start page, chain starts
+//! that disagree with the segments or overrun their own size, a bind whose
+//! import or library ordinal is out of range or whose symbol has no leading
+//! `_`, or a chain that leaves its page or segment, revisits or overlaps a
+//! word, or carries reserved bits), `FixupTarget` (a fixup outside a
+//! writable segment's file bytes, straddling the end of its region, or
+//! overlapping a locator hole), `ClassicRelocations`,
 //! `WritableSegment` (a writable segment other than `__DATA_CONST` and
-//! `__DATA`), `TableNotCovered` (a table `__LINKEDIT` holds outside its
-//! `Plain` bytes), `TooManyImports` (more than 65,536 imports) and
-//! `ReservationDiff`.
+//! `__DATA`), `TableNotCovered` (a link-edit table that does not lie in
+//! `__LINKEDIT`'s `Plain` bytes), `TooManyImports` (more than 65,536
+//! distinct bind records) and `ReservationDiff`.
 //!
 //! # Module statics
 //!
@@ -78,8 +86,8 @@ const MH_MAGIC_64: u32 = 0xfeed_facf;
 /// 64-bit Mach-O with the opposite byte order. Recognised only so the
 /// refusal can name it; a big-endian image is not classified.
 const MH_CIGAM_64: u32 = 0xcffa_edfe;
-/// A universal ("fat") file, as a little-endian read sees its big-endian
-/// magic, and the same byte-swapped.
+/// The universal ("fat") file magic, and the same byte-swapped. The file
+/// holds it big-endian, so a little-endian read sees `FAT_CIGAM`.
 const FAT_MAGIC: u32 = 0xcafe_babe;
 const FAT_CIGAM: u32 = 0xbeba_feca;
 /// The 64-bit universal file magics, read both ways.
@@ -303,8 +311,9 @@ struct Image {
     code_signature: Option<LinkeditData>,
     chained: Option<LinkeditData>,
     symtab: Option<Symtab>,
-    /// Every table the loader or the module's tools read from
-    /// `__LINKEDIT`, by name, offset and length.
+    /// The tables the load commands `parse` knows place in `__LINKEDIT`, by
+    /// name, offset and length. The code signature is not among them:
+    /// `code_signature` holds it.
     tables: Vec<(&'static str, u64, u64)>,
     /// The address of the segment that maps the file's start.
     image_base: u64,
@@ -385,7 +394,8 @@ fn parse(bytes: &[u8]) -> Result<Image, String> {
         let cmdsize = u32_at(bytes, off.checked_add(4).ok_or("load command overflows")?)
             .ok_or("truncated load command")?;
         let cmdsize = usize::try_from(cmdsize).map_err(|_| "load command size exceeds usize")?;
-        // A zero or unaligned size would loop forever or walk off the end.
+        // A load command is at least its 8-byte header and, in a 64-bit image,
+        // a multiple of 8 bytes. A zero size would read this command again.
         if cmdsize < 8 || cmdsize % 8 != 0 {
             return Err(format!("load command has an implausible size of {cmdsize}"));
         }
@@ -475,8 +485,9 @@ fn parse(bytes: &[u8]) -> Result<Image, String> {
                     .push(("LC_SYMTAB strings", symtab.stroff, symtab.strsize));
             }
             LC_DYSYMTAB => {
-                // tocoff, modtaboff, extrefsymoff, indirectsymoff,
-                // extreloff, locreloff, each with its count and entry size.
+                // extreloff and locreloff, which must both be zero; then
+                // tocoff, modtaboff, extrefsymoff and indirectsymoff, each
+                // with its count and the size of one entry.
                 if field32(64)? != 0 || field32(72)? != 0 {
                     return Err(
                         "ClassicRelocations: LC_DYSYMTAB lists external or local relocations, \
@@ -674,8 +685,8 @@ struct Fixup {
 ///
 /// # Errors
 ///
-/// A description, beginning with the refusal's name, when the image's
-/// chains are refused.
+/// A description, beginning with the refusal's name where one applies, when
+/// the image's chains are malformed or refused.
 #[allow(
     clippy::too_many_lines,
     reason = "one pass over the chain starts; each field's refusal sits beside the field"
@@ -1432,7 +1443,8 @@ pub fn check_signed(bytes: &[u8], fields: &SlotFields) -> Result<(), String> {
 const LC_UUID: u32 = 0x1b;
 
 /// The `LC_UUID` and `LC_SYMTAB` of a Mach-O file read only for its
-/// symbols, such as a dSYM, whose segments carry no file bytes.
+/// symbols, such as a dSYM, whose copies of the image's segments carry no
+/// file bytes.
 fn symbol_source(bytes: &[u8]) -> Result<(Option<[u8; 16]>, Option<Symtab>), String> {
     if !is_macho64_le(bytes) {
         return Err("StaticsUnchecked: the dSYM is not a 64-bit Mach-O file".to_owned());
@@ -1489,25 +1501,26 @@ pub fn image_uuid(bytes: &[u8]) -> Result<Option<[u8; 16]>, String> {
 
 /// Names every zero-initialised module static the image's file holds.
 ///
-/// The pre-operational tests run inside module initialisation, which the
-/// service gates skip once the module state says the tests have run. A
-/// zero-initialised static that the loader maps from the file rather than
-/// from zero-fill could be preset by an edit of the file, so an image with
-/// one must not be signed.
+/// The service gates admit a call once the module state says the
+/// pre-operational tests have passed. A zero-initialised static that the
+/// loader maps from the file rather than from zero-fill could be preset by
+/// an edit of the file, so an image with one must not be signed.
 ///
 /// A module static is a symbol defined in a section, whose name contains
 /// `oxicrypt`, in a writable segment that is not constant after fixups.
 /// Mach-O symbols carry no size: one extends to the next symbol in its
 /// section, or to the section's end. It is file-backed when any of its
-/// bytes lie below its segment's file size, and zero-initialised when its
-/// section is zero-fill, or every such byte is zero and no fixup writes into
-/// it. The statics [`REQUIRED_STATICS`] pins are rows whenever any byte is
+/// bytes lie below its segment's file size, and zero-initialised when no
+/// fixup writes into it and its section is zero-fill or every such byte is
+/// zero. The statics [`REQUIRED_STATICS`] pins are rows whenever any byte is
 /// file-backed.
 ///
 /// # Errors
 ///
-/// `StaticsUnchecked` when the image has no symbol table, or a description
-/// when it is malformed.
+/// `StaticsUnchecked` when the file the symbols are read from (`symbols`, or
+/// the image when that is `None`) has no symbol table, or `symbols` is not
+/// the dSYM whose `LC_UUID` is the image's; or a description when either is
+/// malformed or the image is refused.
 #[allow(
     clippy::too_many_lines,
     reason = "one pass over the symbol table; each condition sits beside the field it reads"

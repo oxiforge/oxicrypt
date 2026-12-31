@@ -98,7 +98,8 @@ Security directory entry. `--reserved-against <reference>` names the same build
 as linked, before any `signtool` run, while the artifact has been signed once
 with the final certificate and options; each of the two fields that differs
 becomes a hole, and any other difference before the certificate table is
-refused:
+refused, except up to seven zero bytes of padding that one signed image has
+past the end of the other:
 
 ```sh
 cp oxicrypt_ffi.dll linked.dll
@@ -187,8 +188,8 @@ moment you sign it.
 ## Platform support
 
 The signer decides which byte ranges make up the extent for the artifact in front
-of it and writes that list into the module, so format support is added here, in
-the tool, without changing the module. ELF, Mach-O and PE32+ are classified.
+of it and writes that list into the module, so the classification of a format is
+here, in the tool, and not in the module. ELF, Mach-O and PE32+ are classified.
 
 **ELF (Linux and Android).** Every file-backed byte of every loaded segment is in
 the extent except the slot, typed from `PT_DYNAMIC` and the relocation tables:
@@ -232,8 +233,8 @@ which a zero-initialised module static lies in the file's bytes; it reads the
 symbols for that check from the program database the image's CodeView record
 names, beside the artifact, accepted only with the record's GUID and age, or,
 when that file is not there, from the image's own DWARF, refusing DWARF that
-does not locate each static the module pins exactly once, or that locates a
-module static by anything but a single address.
+does not locate each pinned static the image needs exactly once, or that
+locates a module static by anything but a single address.
 
 `--staticlib-target` is deliberately refused: a static library is not a loaded
 image, so there is nothing for the runtime test to verify. Sign the executable

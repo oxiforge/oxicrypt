@@ -11,8 +11,8 @@
 //!
 //! `--keygen` generates an ML-DSA-87 key pair and writes it to `<dir>`,
 //! which must lie outside any source tree: `integrity-signing.key` (the
-//! 32-byte key-generation seed, mode `0600`) and `integrity-verify.pub`
-//! (the 2,592-byte public key a build embeds through
+//! 32-byte key-generation seed, mode `0600` on Unix) and
+//! `integrity-verify.pub` (the 2,592-byte public key a build embeds through
 //! `OXICRYPT_INTEGRITY_VERIFY_KEY`).
 //!
 //! `--sign` derives the artifact's extent, writes it into the embedded
@@ -50,7 +50,8 @@
 //! build as linked, the artifact being the result of `signtool` with the
 //! final certificate and options: `CheckSum` and the Security directory
 //! entry, where they differ, become holes, and any other difference before
-//! the certificate table is refused.
+//! the certificate table is refused, except up to seven zero bytes of
+//! padding that one signed image has past the end of the other.
 //!
 //! `--verify` rebuilds the signature input from the file and verifies the
 //! signature with the embedded key; for a Mach-O artifact it then decodes
@@ -61,11 +62,14 @@
 //! `--show` and `--sign` name where the statics were read from: the
 //! program database beside it, or the DWARF in the image.
 //!
-//! This tool is **outside the cryptographic boundary**. It parses
-//! executable formats, which the module deliberately does not: the module
-//! reads the table the tool wrote. Both sides share the slot codec and the
-//! signature-input builder, so the signer and the power-up test cannot
-//! disagree about what is signed.
+//! This tool is **outside the cryptographic boundary**. It parses the
+//! executable formats and writes the typed table; the module reads that
+//! table, and of the formats themselves, on Apple platforms only, a
+//! universal file's architecture table and, on x86_64, a loaded Mach-O
+//! image's header, load commands and export trie. Both sides share the slot
+//! codec and the framing of the signed message. The signature input itself
+//! is built by separate code on each side: here from the file, in the module
+//! from the loaded image and, for `FileOnly` bytes, the image file.
 //!
 //! # What `--verify` here does and does not prove
 //!
@@ -417,10 +421,9 @@ fn sync_parent(path: &Path) -> Result<(), String> {
     #[cfg(not(unix))]
     {
         // Windows: `std::fs::rename` does not request write-through, so the
-        // replacement is journaled but not forced to disk before this
-        // returns. The signed contents were
-        // synced; a crash immediately after can leave the original in place,
-        // never a partial file.
+        // replacement may not be on disk when this returns. The signed
+        // contents were synced before the rename; a crash immediately after
+        // it can leave the original in place.
         let _ = path;
         Ok(())
     }
@@ -752,10 +755,9 @@ fn hex(bytes: &[u8]) -> String {
 
 /// Percentage to two decimal places, computed in integer arithmetic.
 ///
-/// Floating point would be the obvious choice and is the wrong one here:
-/// these are byte counts that can exceed an `f64` mantissa, and a report a
-/// laboratory reads should not carry a rounding artefact from a conversion
-/// it never needed. Zero denominator reports `0.00` rather than dividing.
+/// Integer arithmetic keeps floating-point rounding out of the report; digits
+/// past the second decimal are dropped, not rounded. A zero denominator
+/// reports `0.00` rather than dividing.
 #[allow(
     clippy::integer_division,
     reason = "splitting hundredths into whole and fractional parts for display"

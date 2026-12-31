@@ -23,11 +23,14 @@
 //!
 //! Only version 4 units with 32-bit offsets and 8-byte addresses are read,
 //! and only the forms in [`FORMS`]. Reading past an attribute needs its
-//! size, which only its form gives, so a unit whose abbreviations use any
-//! other form is refused (`DwarfForm`) rather than skipped. Any other
-//! malformation, including a unit that is not exactly one closed tree, or a
-//! unit of another version or shape, is refused as `NoDwarf`. Zero bytes
-//! after the last unit are section padding.
+//! size, which only its form gives, so an image with any abbreviation that
+//! uses another form is refused (`DwarfForm`). A section, unit or entry that
+//! cannot be read, a unit that is not exactly one closed tree, and a unit of
+//! another version or shape are refused as `NoDwarf`. A reference to an
+//! entry the unit does not hold gives no name and no size; a variable that
+//! has a location and that nothing names, or that is also marked a
+//! declaration, is refused as `NoDwarf`. Zero bytes after the last unit are
+//! section padding.
 
 use std::collections::BTreeMap;
 
@@ -39,7 +42,7 @@ const TAG_NAMESPACE: u64 = 0x39;
 /// `DW_TAG_typedef`, `DW_TAG_const_type`, `DW_TAG_volatile_type`,
 /// `DW_TAG_restrict_type` and `DW_TAG_atomic_type`.
 const TYPE_ALIASES: [u64; 5] = [0x16, 0x26, 0x35, 0x37, 0x47];
-/// How many aliases a size is looked through before the chain is taken to
+/// How many type entries a size lookup visits before the chain is taken to
 /// give none.
 const ALIAS_DEPTH: usize = 16;
 /// `DW_TAG_member`, which declares a static member of a type.
@@ -144,8 +147,8 @@ pub(crate) enum Location {
 /// A static the debug information describes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Variable {
-    /// Its path: the enclosing namespaces' names and its own, joined by
-    /// `::`.
+    /// Its path: the names of the namespaces and types it lies in and its
+    /// own, joined by `::`.
     pub(crate) path: String,
     /// Its mangled symbol, when the entry gives one.
     pub(crate) linkage: Option<String>,
@@ -532,7 +535,8 @@ struct TypeEntry {
 /// The size of the type at `offset`: its `DW_AT_byte_size`, looked
 /// through typedefs and qualifiers, or for an array without one its
 /// element's size times each subrange's count (its `DW_AT_count`, or its
-/// upper bound less its lower bound, zero when absent, plus one). `None`
+/// upper bound less its lower bound, plus one; a lower bound that is absent
+/// or not of a fixed-size or unsigned constant form counts as zero). `None`
 /// when the chain ends without either, or runs deeper than `depth`.
 fn size_of(types: &BTreeMap<u64, TypeEntry>, offset: u64, depth: usize) -> Option<u64> {
     let depth = depth.checked_sub(1)?;
@@ -1454,7 +1458,7 @@ pub(crate) mod tests {
         let end = first_unit(&good);
         assert_eq!(good[0][end - 1], 0, "the first unit's root closes last");
 
-        // Another root after the first closes: a namespace with a static.
+        // Another root after the first closes: an empty namespace.
         let mut after = good.clone();
         let extra = [2u8, 0, 0, 0, 0, 0];
         after[0].splice(end..end, extra);
@@ -1482,9 +1486,9 @@ pub(crate) mod tests {
         );
     }
 
-    /// Units that share one large table read it once: two thousand units
-    /// over a table of three thousand abbreviations parse in well under the
-    /// time one parse per unit takes.
+    /// Two thousand units that share one table of 2,999 abbreviations are
+    /// read in under two seconds. The limit is there to catch a reader that
+    /// parses the table once for each unit.
     #[test]
     fn units_sharing_an_abbreviation_table_read_it_once() {
         let mut abbrev = Vec::new();
@@ -1530,10 +1534,11 @@ pub(crate) mod tests {
         );
     }
 
-    /// Units that each name a different offset inside one long table read
-    /// the table once: two hundred units spread over a table of twenty
-    /// thousand abbreviations parse in well under the time a parse of the
-    /// table's remainder per unit takes.
+    /// Two hundred units that each name a different offset inside one table
+    /// of twenty thousand abbreviations are read in under one second. The
+    /// limit is there to catch a reader that parses the rest of the table
+    /// once for each unit. An offset inside a declaration, and a code
+    /// declared before the unit's offset, are refused.
     #[test]
     fn units_at_distinct_offsets_in_one_table_read_it_once() {
         let uleb = |mut v: u64, out: &mut Vec<u8>| loop {

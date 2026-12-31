@@ -1,5 +1,5 @@
-//! Synthetic chained-fixup images: one per shape the classifier must type
-//! or refuse.
+//! Synthetic chained-fixup images, and what the classifier types or refuses
+//! in each.
 
 use oxicrypt_integrity::slot::{BindRecord, EntryKind};
 use oxicrypt_integrity::{SLOT_FOOTER_MAGIC, SLOT_HEADER_MAGIC, SLOT_SIZE};
@@ -22,8 +22,8 @@ const SLOT_AT: usize = 0x8000;
 const KEY_AT: usize = 0x1800;
 const CONST_VA: u64 = 0x24000;
 const CONST_OFF: u64 = 0x20000;
-/// Two pages, so a chain runs on more than one and the capacity test has
-/// room to exceed the table.
+/// Two pages, so the capacity test has a chain on each and room to exceed
+/// the table.
 const CONST_SIZE: u64 = 0x8000;
 const DATA_VA: u64 = 0x2c000;
 const DATA_OFF: u64 = 0x28000;

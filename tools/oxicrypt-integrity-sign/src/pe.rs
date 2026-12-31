@@ -34,22 +34,24 @@
 //! `signtool` writes two fields inside the headers: the optional header's
 //! `CheckSum` and the Security directory entry, which locates the
 //! certificate table. Which of them a signing run changes is measured: given
-//! a reference, the same build as linked (two signing runs of the same bytes
-//! write the same `CheckSum`, so the unsigned image is the reference that
-//! shows it), and this artifact after `signtool` with the final certificate
-//! and options ([`classify_with`]), each of the two fields that differs
-//! becomes a `Hole`, each that does not stays `Plain`, and any other
-//! difference before the certificate table is refused. Without a reference
-//! both are `Plain`.
+//! a reference, the same build as linked (a reference already signed shows
+//! only what differs between two signing runs), and this artifact after
+//! `signtool` with the final certificate and options ([`classify_with`]),
+//! each of the two fields that differs becomes a `Hole`, each that does not
+//! stays `Plain`, and any other difference before the certificate table is
+//! refused, except up to seven zero bytes of padding that one signed image
+//! has past the end of the other. Without a reference both are `Plain`.
 //!
 //! # Imports
 //!
 //! Each descriptor must carry a `TimeDateStamp` of zero and a lookup table
 //! (`OriginalFirstThunk`), so every thunk the loader writes is named by a
-//! lookup-table entry the signature covers; the lookup table, the hint/name
-//! entries and the descriptors lie in `Plain` bytes and overlap no thunk or
-//! typed word. A thunk edited on disk is overwritten at load and changes
-//! nothing; an edit of what names it is a change to signed bytes.
+//! lookup-table entry the signature covers. The lookup table, the hint/name
+//! entries and the descriptors lie in `Plain` bytes, and the lookup table
+//! overlaps no thunk or typed word; the others are not checked for such an
+//! overlap. A thunk edited on disk is overwritten at load and changes
+//! nothing; an edit of a lookup table is a change to signed bytes, and so is
+//! an edit of a name or a descriptor that no thunk overlaps.
 //!
 //! # Refused by name
 //!
@@ -64,33 +66,36 @@
 //! `RelocTarget` (a `DIR64` destination outside the file-backed bytes or
 //! straddling them), `BoundImports` (a bound import directory or a
 //! descriptor with a non-zero `TimeDateStamp`), `MissingLookupTable`,
-//! `ImportTable` (an import table outside `Plain` bytes, overlapping
-//! another, or malformed), `DelayLoadIat` (a delay-load IAT in `Plain`
-//! bytes), `DelayLoadDescriptor` (a delay-load descriptor that is not
-//! RVA-based, or a directory with no terminator inside it), `Xfg` (an
-//! XFG-enabled image),
+//! `ImportTable` (an import directory, lookup table, thunk array or name
+//! outside `Plain` bytes, a lookup table that overlaps a thunk array or a
+//! typed word, a directory with no terminator inside it, or a malformed
+//! table, entry or name), `DelayLoadIat` (a delay-load IAT in `Plain` bytes,
+//! or a delay-load directory or name table outside the file's bytes),
+//! `DelayLoadDescriptor` (a delay-load descriptor that is not RVA-based, or
+//! a directory with no terminator inside it), `Xfg` (an XFG-enabled image),
 //! `UncheckedRelocation` (relocated words only in `FileOnly` bytes, so none
 //! is checked as loaded), `TlsTemplate`, `TlsIndex` (the TLS index slot in
 //! `Plain` bytes), `DelayLoadHandle` (a delay-load module handle in `Plain`
-//! bytes), `TableNotCovered`, `WordOverlap`,
-//! `CertificateTable`, `TooManyImports` (more than 65,536 imports) and
+//! bytes), `TableNotCovered`, `WordOverlap`, `CertificateTable`,
+//! `TooManyImports` (more than 65,536 distinct bind records) and
 //! `ReservationDiff`.
 //!
 //! # Module statics
 //!
-//! The signer does not read a PE image's COFF symbol table, which the MSVC
-//! linker and lld leave empty; it reads the COFF string table only for the
-//! names of sections longer than eight bytes. [`module_statics`] reads the
-//! module's statics from the program database the linker wrote, accepted
-//! only when its GUID and age are the ones the image's CodeView debug
-//! record names. When no such database is given, it reads them from the
-//! DWARF debug information a GNU toolchain links into the image's own
-//! `.debug_info`, `.debug_abbrev` and `.debug_str` sections: each static's
-//! linkage name and path, the address its `DW_OP_addr` location names, and
-//! its type's size. The linker places zero-initialised data after `.data`'s
-//! initialised bytes, and the section's raw data is rounded up to the file
-//! alignment, so a zero-initialised static that falls inside that rounding
-//! is a byte of the file. The signer refuses while any module static is.
+//! The signer does not read a PE image's COFF symbol table; it reads the
+//! COFF string table only for section names longer than eight bytes.
+//! [`module_statics`] reads the module's statics from the program database
+//! the linker wrote, accepted only when its GUID and age are the ones the
+//! image's CodeView debug record names. When no such database is given, it
+//! reads them from the DWARF debug information a GNU toolchain links into
+//! the image's own `.debug_info`, `.debug_abbrev` and `.debug_str` sections:
+//! each static's linkage name and path, the address its `DW_OP_addr`
+//! location names, and its type's size. The linker places zero-initialised
+//! data after `.data`'s initialised bytes, and the section's raw data is
+//! rounded up to the file alignment, so a zero-initialised static that falls
+//! inside that rounding is a byte of the file. The signer refuses an image
+//! while [`module_statics`] reports a zero-initialised or pinned module
+//! static with bytes in the file.
 //!
 //! Read from DWARF, the statics are refused by name when the image carries
 //! no usable DWARF (`NoDwarf`), the DWARF uses an attribute form the reader
@@ -105,12 +110,12 @@
 //! having none, under the first assumption below. The pinned set is the
 //! one the program database route requires.
 //!
-//! For the pinned statics the DWARF route's coverage holds unconditionally:
-//! each must be named by exactly one located entry, at a lone `DW_OP_addr`
-//! in a writable section, or the image is refused. For the other module
-//! statics it rests on two assumptions the reader cannot detect a breach
-//! of: the compiler never leaves a static that has storage without a
-//! `DW_AT_location`, and every module crate is built with full debug
+//! For the pinned statics the image needs, the DWARF route's coverage holds
+//! unconditionally: each must be named by exactly one located entry, at a
+//! lone `DW_OP_addr` in a writable section, or the image is refused. For the
+//! other module statics it rests on two assumptions the reader cannot detect
+//! a breach of: the compiler never leaves a static that has storage without
+//! a `DW_AT_location`, and every module crate is built with full debug
 //! information. A static with storage that has no entry, or an entry with
 //! no location, is not seen, where a program database would list it.
 
@@ -564,9 +569,10 @@ fn signed_end(bytes: &[u8], img: &Image) -> Result<u64, String> {
 ///
 /// # Errors
 ///
-/// `ReservationDiff` when any other byte before the certificate table
-/// differs, or the two are laid out differently; a description when either
-/// is malformed.
+/// `ReservationDiff` when the two are laid out differently, or when any
+/// other byte before the certificate table differs, except up to seven zero
+/// bytes of padding that one signed image has past the end of the other; a
+/// description when either is malformed.
 pub fn reservation_holes(reference: &[u8], bytes: &[u8]) -> Result<Vec<ReservedField>, String> {
     let a = parse(reference).map_err(|e| format!("the reference: {e}"))?;
     let b = parse(bytes)?;
@@ -1604,11 +1610,10 @@ fn pins(name: &str, path: &str, ident: &str) -> bool {
 
 /// Names every zero-initialised module static the image's file holds.
 ///
-/// The pre-operational tests run inside module initialisation, which the
-/// service gates skip once the module state says the tests have run. A
-/// zero-initialised static that the loader maps from the file rather than
-/// from zero-fill could be preset by an edit of the file, so an image with
-/// one must not be signed.
+/// The service gates admit a call once the module state says the
+/// pre-operational tests have passed. A zero-initialised static that the
+/// loader maps from the file rather than from zero-fill could be preset by
+/// an edit of the file, so an image with one must not be signed.
 ///
 /// The symbols come from `pdb`, the program database whose GUID and age are
 /// the ones the image's CodeView record names. With no `pdb`, an image that
@@ -1622,10 +1627,11 @@ fn pins(name: &str, path: &str, ident: &str) -> bool {
 /// names contains `oxicrypt`, in a writable section. A PDB symbol extends
 /// to the next symbol in its section, or to the section's end; a variable
 /// extends as far as its type's size. It is file-backed when any of its
-/// bytes lie inside the section's raw data, and zero-initialised when every
-/// such byte is zero and no `DIR64` relocation writes into it. The statics
-/// [`REQUIRED_STATICS`] pins, matched by their mangled path or their
-/// qualified name, are rows whenever any byte is file-backed.
+/// bytes lie inside the section's raw data, up to its `VirtualSize` when it
+/// declares one, and zero-initialised when every such byte is zero and no
+/// `DIR64` relocation writes into it. The statics [`REQUIRED_STATICS`] pins,
+/// matched by their mangled path or their qualified name, are rows whenever
+/// any byte is file-backed.
 ///
 /// # Errors
 ///
@@ -1715,7 +1721,7 @@ impl Sym {
 /// The module statics an image's DWARF names, refused unless every pinned
 /// static the image needs is named once and located in a writable section,
 /// and every module static is located by a lone `DW_OP_addr` inside a
-/// section and, when the file holds any of it, sized.
+/// section and, when that section is writable, sized.
 fn dwarf_statics(
     bytes: &[u8],
     img: &Image,
