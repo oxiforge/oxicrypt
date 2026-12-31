@@ -363,7 +363,7 @@ modules:
     depends_on: []
 
   - name: xtask
-    description: Out-of-boundary build automation carrying the one implementation of build-then-sign; publish = false, so no API surface is described here.
+    description: Out-of-boundary build automation that builds an executable of the workspace, signs it and verifies it; publish = false, so no API surface is described here.
     no_std: false
     depends_on: []
 

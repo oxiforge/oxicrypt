@@ -359,7 +359,7 @@ tools/quickstarts/      Compiles the quickstart examples carried in the LAMA man
 esv-harness/            ESV protocol client for SP 800-90B entropy-source validation submissions
 oxi/                    Command-line interface (crate `oxicrypt-cli`) — hash, HMAC, encrypt, generate random bytes
 oxicrypt/               Rust interface (crate `oxicrypt`) to the signed C library, for programs that load the module rather than compile it in
-xtask/                  Build automation: the one implementation of build-then-sign
+xtask/                  Build automation: builds an executable of this workspace, signs it and verifies it
 ```
 
 `AGENTS.md` states which crates are inside the cryptographic boundary, and

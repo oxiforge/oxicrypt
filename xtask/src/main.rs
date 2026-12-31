@@ -8,12 +8,12 @@
 //! spells that out for itself they drift, which is how one of them ends up
 //! shipping an artifact that refuses to start.
 //!
-//! This is the one implementation. CI calls it and a developer calls the same
-//! thing locally, so a mistake in it is visible in both at once rather than in
-//! whichever copy was not updated. The release workflow signs shared libraries
-//! as well as `oxi`, and strips ELF artifacts before signing them, so it runs
-//! `scripts/release-sign.sh` instead; both follow the order
-//! `docs/integrity-signing.md` gives for each format.
+//! This is the shared implementation for an executable of this workspace. CI
+//! calls it and a developer calls the same thing locally, so a mistake in it is
+//! visible in both at once rather than in whichever copy was not updated. The
+//! release workflow signs shared libraries as well as `oxi`, and strips ELF
+//! artifacts before signing them, so it runs `scripts/release-sign.sh` instead;
+//! both follow the order `docs/integrity-signing.md` gives for each format.
 //!
 //! It deliberately does not know how signing works: it shells out to
 //! `oxicrypt-integrity-sign`, which owns that. Nor does it set link flags: it
@@ -79,7 +79,8 @@ fn workspace_root() -> PathBuf {
         .map_or_else(|| PathBuf::from("."), PathBuf::from)
 }
 
-/// Runs a command, failing with its own output rather than a bare status.
+/// Runs a command, whose output goes straight to the terminal. The error names
+/// `what` and the exit status, or why the command could not be started.
 fn run(what: &str, cmd: &mut Command) -> Result<(), String> {
     let status = cmd
         .status()
@@ -161,10 +162,11 @@ fn plan(args: &[String], host_is_macos: bool) -> Result<Plan, String> {
             );
         }
     };
-    // Anything unrecognised is refused rather than ignored. `--target=<triple>`
-    // is the shape that motivates this: silently dropping it builds for the host
-    // and then signs whatever happens to be sitting at the host path, which is a
-    // wrong artifact reported as a right one.
+    // An unrecognised argument that starts with `--` is refused rather than
+    // ignored; any other stray word is ignored. `--target=<triple>` is the shape
+    // that motivates this: silently dropping it builds for the host and then
+    // signs whatever happens to be sitting at the host path, which is a wrong
+    // artifact reported as a right one.
     if let Some(unknown) = args
         .iter()
         .skip(1)
@@ -305,8 +307,8 @@ fn sign(args: &[String]) -> Result<(), String> {
     };
 
     let signer = host_dir.join(exe("oxicrypt-integrity-sign"));
-    // The binary's file name is the package name for every artifact this signs
-    // today. Stated rather than discovered: reading it out of `cargo metadata`
+    // The binary's file name is the package name unless `package_binary` names
+    // another. Stated rather than discovered: reading it out of `cargo metadata`
     // would be more general and would also mean parsing JSON in a build tool
     // whose whole value is being short enough to read.
     let subject = subject_dir.join(target_exe(package_binary(package), target.as_deref()));
@@ -426,7 +428,8 @@ fn cargo_target_directory(cargo: &str, root: &std::path::Path) -> Result<PathBuf
 /// settings the signer needs from it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Format {
-    /// ELF for glibc: signable as linked.
+    /// ELF for glibc, signable as linked. Also stands for every target and
+    /// host the other variants do not name, for which no setting is checked.
     Elf,
     /// ELF for bionic: linked for 16 KiB pages, or it does not load on a
     /// device that uses them.
@@ -491,11 +494,12 @@ const fn build_command(format: Format) -> &'static str {
     }
 }
 
-/// The `RUSTFLAGS` cargo will apply to the artifact, read from the same
-/// variables cargo reads and in its order: `CARGO_ENCODED_RUSTFLAGS`, then
-/// `RUSTFLAGS`, then `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` when a target is
-/// named. Flags in a `.cargo/config.toml` are not read, so a setting made
-/// only there is reported missing.
+/// The `RUSTFLAGS` cargo will apply to the artifact, as far as three of the
+/// variables cargo reads give them, in cargo's order: `CARGO_ENCODED_RUSTFLAGS`,
+/// then `RUSTFLAGS`, then `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` when a target is
+/// named. The host's own `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` in a build that
+/// names no target, `CARGO_BUILD_RUSTFLAGS` and a `.cargo/config.toml` are not
+/// read, so a setting made only there is reported missing.
 fn effective_rustflags(target: Option<&str>, env: &dyn Fn(&str) -> Option<String>) -> String {
     if let Some(encoded) = env("CARGO_ENCODED_RUSTFLAGS") {
         return encoded.replace('\u{1f}', " ");
@@ -521,8 +525,8 @@ fn effective_rustflags(target: Option<&str>, env: &dyn Fn(&str) -> Option<String
 }
 
 /// The build settings `format` needs that the environment does not provide,
-/// each named with the value to set. Empty when the artifact will be
-/// signable.
+/// each named with the value to set. Empty when every setting checked here is
+/// present; the signer can still refuse the artifact for another reason.
 ///
 /// The settings are the ones the signer refuses an artifact without, or
 /// without which a signed artifact does not load: for Mach-O chained fixups,
@@ -956,8 +960,7 @@ mod tests {
 
     #[test]
     fn the_deployment_target_must_reach_the_chained_fixups_floor() {
-        // 12.0 on arm64 and 13.0 on x86_64; the version is compared
-        // numerically, so 12.10 is above 12.9.
+        // The floor is 12.0 on arm64 and 13.0 on x86_64.
         for (arm64, target, ok) in [
             (true, "12.0", true),
             (true, "12", true),
@@ -1095,7 +1098,7 @@ mod tests {
             missing_build_settings(Format::Pe, target, true, &target_shadowed).len(),
             1
         );
-        // Without --target there is no per-target variable to read.
+        // Without --target the per-target variable is not read.
         assert_eq!(
             missing_build_settings(Format::Pe, None, true, &by_target).len(),
             1

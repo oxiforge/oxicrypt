@@ -572,9 +572,10 @@ target's format needs (see [Apple platforms](#apple-platforms-integrity-sign-the
 with `MACOSX_DEPLOYMENT_TARGET` at least 12.0 on arm64 and 13.0 on x86_64,
 [Windows](#windows-integrity-sign-then-authenticode-sign), and
 `-C link-arg=-Wl,-z,max-page-size=16384` for Android), and refuses, naming each
-one missing, when it does not. It reads `RUSTFLAGS` as cargo does
-(`CARGO_ENCODED_RUSTFLAGS`, then `RUSTFLAGS`, then
-`CARGO_TARGET_<TRIPLE>_RUSTFLAGS`), and not from a `.cargo/config.toml`.
+one missing, when it does not. It reads the flags from the first of these that
+is set: `CARGO_ENCODED_RUSTFLAGS`, `RUSTFLAGS` and, when `--target` is given,
+`CARGO_TARGET_<TRIPLE>_RUSTFLAGS`. It does not read `CARGO_BUILD_RUSTFLAGS` or a
+`.cargo/config.toml`.
 
 **`cargo install oxicrypt-cli` has no signing step**, because cargo has none
 after linking. Install it with your public key embedded, then sign it:
