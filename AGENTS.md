@@ -86,7 +86,7 @@ picking a home or copying the fact into several places.
 | **Internal dependency version requirement** | **root `Cargo.toml` `[workspace.dependencies]`** — one `{ path, version }` entry per internal crate | members declare `{ workspace = true }`. One member (`esv-harness`) cannot inherit and states its own version; see below |
 | **Pending work** — concrete, scoped deliverables | **GitHub Issues** (`tier:` labels) | closed via `Closes #N`; `ROADMAP.md` holds not-yet-deliverable work |
 | **Forward-looking, not-yet-a-deliverable work** | **`ROADMAP.md`** (Ideas / Designs / Features) | becomes GitHub issue(s) when scoped, then removed |
-| **Product requirements document** — what a feature will be, approved before code | **`prd/<slug>.md`** | approved together with its `ISA.md` criteria by a code-free pull request; `ROADMAP.md` Designs carries a one-line pointer; `docs/design/*.md` holds earlier design records and takes no new files |
+| **Product requirements document** — what an algorithm family or other area of the module offers, approved before code | **`prd/<slug>.md`** | one standing document per area, revised in place; a new document or a revision is approved together with its `ISA.md` criteria by a code-free pull request; `ROADMAP.md` Designs carries a one-line pointer; `docs/design/*.md` holds earlier design records and takes no new files |
 
 ### Internal dependencies and packaging
 
@@ -156,16 +156,20 @@ Three surfaces, one direction of flow — speculative → designed → actionabl
   (speculative), `Designs` (design-first epics — one-line pointers to their PRD under `prd/`), `Features`
   (wanted-but-deferred). Forward-only, no status/history. When an item is decomposed into actionable
   work it **is removed** from `ROADMAP.md`, and a change to released work becomes GitHub issue(s).
-- **`prd/<slug>.md`** holds the product requirements document for a feature: user outcomes, every state
-  and failure path, every number with its derivation, every platform behaviour relied on, out of scope.
-  It is approved, together with the feature's acceptance criteria in `ISA.md`, by merging both in a pull
-  request that carries no feature code; no feature code is written before that merge. A PRD's status
+- **`prd/<slug>.md`** holds the standing product requirements document for one algorithm family or
+  other area of the module, and is named for it: user outcomes, every state and failure path, every
+  number with its derivation, every platform behaviour relied on, out of scope. It describes the area
+  as a whole. Work that changes the area revises that document in place, and its "This revision"
+  section says what the revision changes. No second document is written for a feature of an area
+  that already has one. A new document or a revision is approved, together with its acceptance
+  criteria in `ISA.md`, by merging both in a pull request that carries no feature code; no feature
+  code is written before that merge. A PRD's status
   line reads approved from the first push of its pull request, carries no pull-request number and no
   date, and is never edited to record approval: the PRD is approved when that pull request is merged,
   and a PRD whose pull request is unmerged is not approved, whatever its status line says. A gap found during
   the build is added to the PRD in its own docs commit on the feature branch and is approved with the
-  feature's pull request; a new feature or new code still needs its own code-free PRD merge first. The
-  document **persists** as rationale. `docs/design/*.md` holds the design records written before this
+  feature's pull request; a new feature or new code still needs a code-free merge of its PRD or PRD
+  revision first. The document **persists** as the record of the area's requirements. `docs/design/*.md` holds the design records written before this
   convention and takes no new files.
 
 So: an idea enters `ROADMAP.md`; it gets a PRD under `prd/`; once actionable, its
