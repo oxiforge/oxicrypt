@@ -10,7 +10,7 @@ declaration, so the declarations live here, in a crate that does nothing else.
 | Interface | Linux, Android | Darwin | Windows |
 |---|---|---|---|
 | `read_self` | `process_vm_readv` on the calling process | `mach_vm_read_overwrite` | `ReadProcessMemory` |
-| `image_path` | `dladdr`, used where `/proc/self/maps` cannot be read | `dladdr` | `GetModuleHandleExW` + `GetModuleFileNameW` |
+| `image_path` | `dladdr`, used where `/proc/self/maps` does not exist | `dladdr` | `GetModuleHandleExW` + `GetModuleFileNameW` |
 | `page_size` | `getauxval(AT_PAGESZ)` | not provided | not provided |
 | `resolve_symbol` | not provided | `dlopen(RTLD_NOLOAD)` + `dlsym` | `GetModuleHandleExW` + `GetProcAddress` |
 | `loaded_image` | not provided | `_dyld_image_count` + `_dyld_get_image_name` + `_dyld_get_image_header` | not provided |

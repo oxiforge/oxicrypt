@@ -24,7 +24,7 @@
 //! | Interface | Linux, Android | Darwin | Windows |
 //! |---|---|---|---|
 //! | [`read_self`] | `process_vm_readv(getpid(), …)` | `mach_vm_read_overwrite` | `ReadProcessMemory` |
-//! | [`image_path`] | `dladdr` (used where `/proc/self/maps` cannot be read) | `dladdr` | `GetModuleHandleExW` + `GetModuleFileNameW` |
+//! | [`image_path`] | `dladdr` (used where `/proc/self/maps` does not exist) | `dladdr` | `GetModuleHandleExW` + `GetModuleFileNameW` |
 //! | [`page_size`] | `getauxval(AT_PAGESZ)` | not provided | not provided |
 //! | [`resolve_symbol`] | not provided | `dlopen(RTLD_NOLOAD)` + `dlsym` | `GetModuleHandleExW` + `GetProcAddress` |
 //! | [`loaded_image`] | not provided | `_dyld_image_count` + `_dyld_get_image_name` + `_dyld_get_image_header` | not provided |
@@ -48,10 +48,13 @@
 //! a status instead, so an unreadable address becomes an error return and
 //! the module enters its error state, which is the required outcome.
 //!
-//! The `unsafe` here is confined to *calling* documented system
-//! interfaces with buffers this crate owns. It performs no pointer
-//! arithmetic on the addresses it is given, parses no executable format,
-//! and never dereferences them.
+//! The `unsafe` here calls documented system interfaces, with buffers this
+//! crate owns or its caller lent it, reads the NUL-terminated names the
+//! loader returns and the task port Darwin keeps in a global, and
+//! zero-initialises one plain C struct. The crate parses no executable
+//! format and never dereferences the addresses it is given. The only
+//! arithmetic on them is the integer walk over a range in
+//! [`range_in_image`].
 
 use std::path::PathBuf;
 
@@ -71,10 +74,8 @@ pub enum ReadError {
     Os(i64),
     /// The mechanism succeeded but returned fewer bytes than asked for.
     ///
-    /// Distinguished from [`ReadError::Os`] because a short read with a
-    /// success status means the request straddled the end of a mapping,
-    /// which is a statement about the table that named the address rather
-    /// than about permissions.
+    /// Distinguished from [`ReadError::Os`] because the system reported
+    /// success, so the result is not a refusal and carries no status.
     Short {
         /// Bytes requested.
         wanted: usize,
@@ -82,8 +83,7 @@ pub enum ReadError {
         got: usize,
     },
     /// A library or symbol name could not be passed to the operating
-    /// system: it holds an interior NUL, or is not valid for the platform's
-    /// string encoding.
+    /// system: it holds an interior NUL.
     InvalidName,
     /// The loader names no image file for the address: it lies in no
     /// loaded object, or the object's recorded name is empty.
@@ -166,8 +166,9 @@ pub fn read_self(addr: usize, out: &mut [u8]) -> Result<(), ReadError> {
 ///
 /// On Linux and Android the integrity crate reads the same answer from the
 /// `/proc/self/maps` line containing `addr`, and asks this function only
-/// when `/proc` cannot be read. For the main executable glibc reports the
-/// path the program was started with, which may be relative.
+/// when that file does not exist. The name is returned as the loader
+/// reports it: it may be relative, and this function does not check that
+/// it names a file.
 ///
 /// # Errors
 ///
@@ -194,7 +195,7 @@ pub fn page_size() -> Result<u64, ReadError> {
 }
 
 /// Resolves `symbol` in the already-loaded `library` the way the loader
-/// bound it, without loading anything.
+/// bound it, without loading `library`.
 ///
 /// Darwin: `dlopen(library, RTLD_NOLOAD | RTLD_LAZY | RTLD_FIRST)`, then
 /// `dlsym`. Windows: `GetModuleHandleExW` with an unchanged reference
@@ -369,9 +370,10 @@ mod imp {
         if found == 0 || info.fname.is_null() {
             return Err(ReadError::NoImage);
         }
-        // SAFETY: on success `dli_fname` points to a NUL-terminated path
-        // owned by the loader, valid while the object stays loaded, which it
-        // does for as long as this code runs from it.
+        // SAFETY: on success `dli_fname` points to a NUL-terminated name,
+        // valid while the object holding `addr` stays loaded, which this
+        // function does not check. The integrity test passes addresses in
+        // the object this code runs from, which stays loaded while it runs.
         let name = unsafe { CStr::from_ptr(info.fname) };
         if name.is_empty() {
             return Err(ReadError::NoImage);
@@ -550,8 +552,11 @@ mod imp {
         // SAFETY: takes no arguments and returns a count.
         let count = unsafe { _dyld_image_count() };
         for index in 0..count {
-            // SAFETY: an index below the count dyld reported; a concurrent
-            // unload makes either call return null, which is checked.
+            // SAFETY: both calls take a plain index and return null for one
+            // past the end, which is checked. The walk assumes that no other
+            // thread unloads an image meanwhile: the name and the header
+            // could then be of two images, and the name might no longer be
+            // valid when it is read below.
             let (name, header) =
                 unsafe { (_dyld_get_image_name(index), _dyld_get_image_header(index)) };
             if name.is_null() || header.is_null() {
@@ -608,9 +613,10 @@ mod imp {
         if found == 0 || info.fname.is_null() {
             return Err(ReadError::NoImage);
         }
-        // SAFETY: on success `dli_fname` points to a NUL-terminated path
-        // owned by the loader, valid while the image stays loaded, which it
-        // does for as long as this code runs from it.
+        // SAFETY: on success `dli_fname` points to a NUL-terminated name,
+        // valid while the image holding `addr` stays loaded, which this
+        // function does not check. The integrity test passes addresses in
+        // the image this code runs from, which stays loaded while it runs.
         let name = unsafe { CStr::from_ptr(info.fname) };
         if name.is_empty() {
             return Err(ReadError::NoImage);
@@ -692,7 +698,8 @@ mod imp {
     const UNCHANGED_REFCOUNT: u32 = 0x2;
     /// `GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS`.
     const FROM_ADDRESS: u32 = 0x4;
-    /// The longest path `GetModuleFileNameW` can return.
+    /// The buffer size for `GetModuleFileNameW`, in UTF-16 units: the
+    /// longest Windows path, 32,767 units, and its terminating NUL.
     const MAX_WIDE_PATH: usize = 32_768;
 
     unsafe extern "system" {
@@ -1043,7 +1050,7 @@ mod tests {
         assert!(size >= 4096 && size.is_power_of_two(), "{size}");
     }
 
-    /// An empty request succeeds without asking the system anything.
+    /// An empty request succeeds, also at an unmapped address.
     #[test]
     fn an_empty_read_is_a_no_op() {
         assert!(read_self(0, &mut []).is_ok());

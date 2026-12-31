@@ -31696,7 +31696,7 @@ functions:
 
   - name: image_path
     module: oxicrypt-imageread
-    description: The path of the image file the loader mapped the code at an address from — dladdr on Linux, Android and Darwin, GetModuleHandleExW and GetModuleFileNameW on Windows; the integrity test asks it on Linux and Android only when /proc/self/maps cannot be read, and for a main executable glibc reports the path the program was started with.
+    description: The path of the image file the loader mapped the code at an address from — dladdr on Linux, Android and Darwin, GetModuleHandleExW and GetModuleFileNameW on Windows; the integrity test asks it on Linux and Android only when /proc/self/maps does not exist, and the name is returned as the loader reports it, may be relative, and is not checked to name a file.
     signature: "pub fn image_path(addr: usize) -> Result<PathBuf, ReadError>"
     returns:
       type: Result<PathBuf, ReadError>
@@ -31716,7 +31716,7 @@ functions:
 
   - name: resolve_symbol
     module: oxicrypt-imageread
-    description: Resolve an import in an already-loaded library the way the loader bound it, without loading anything — dlopen(RTLD_NOLOAD | RTLD_LAZY | RTLD_FIRST) and dlsym on Darwin, GetModuleHandleExW and GetProcAddress on Windows; NoMechanism elsewhere.
+    description: Resolve an import in an already-loaded library the way the loader bound it, without loading that library — dlopen(RTLD_NOLOAD | RTLD_LAZY | RTLD_FIRST) and dlsym on Darwin, GetModuleHandleExW and GetProcAddress on Windows; NoMechanism elsewhere.
     signature: "pub fn resolve_symbol(library: &str, symbol: Symbol<'_>) -> Result<Option<usize>, ReadError>"
     returns:
       type: Result<Option<usize>, ReadError>
@@ -37198,9 +37198,9 @@ error_types:
         recoverable: false
         user_action: The address named by the artifact's table is not readable, or the process lacks the right. Do not sign the binary; treat a persistent failure as a corrupt or mismatched image and replace it.
       - name: Short
-        description: The mechanism succeeded but supplied fewer bytes than requested, which means the request straddled the end of a mapping.
+        description: The mechanism reported success but supplied fewer bytes than requested.
         recoverable: false
-        user_action: A statement about the table rather than about permissions. Do not sign the binary; replace it.
+        user_action: The range named by the artifact's table was not read in full. Do not sign the binary; replace it.
       - name: InvalidName
         description: A library or symbol name could not be passed to the operating system.
         recoverable: false
