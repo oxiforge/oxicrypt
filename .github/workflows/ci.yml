@@ -227,8 +227,9 @@ jobs:
   # oxicrypt-maxwell, on its own runner and gated on its own dependency closure.
   #
   # Maxwell carries the slow EA-anchored entropy-assessment tests. They run
-  # when `scripts/gate-scope.sh` sets `maxwell`: a change to a crate in
-  # oxicrypt-maxwell's dependency closure or to the build configuration.
+  # when `scripts/gate-scope.sh` sets `maxwell`: a change, in more than comments,
+  # to a crate in oxicrypt-maxwell's dependency closure, or one to the build
+  # configuration.
   maxwell:
     name: cargo test (oxicrypt-maxwell)
     runs-on: ubuntu-latest
@@ -262,7 +263,7 @@ jobs:
           # Skip only on an explicit `false`: a missing or unexpected value
           # runs the job.
           if [ "${{ needs.scope.outputs.maxwell }}" = "false" ]; then
-            echo "nothing oxicrypt-maxwell is built from changed — skipping (scripts/gate-scope.sh)"
+            echo "no code that oxicrypt-maxwell is built from changed — skipping (scripts/gate-scope.sh)"
             exit 0
           fi
           cargo nextest run -p oxicrypt-maxwell
@@ -1309,8 +1310,11 @@ jobs:
   # tests build the cell with a reduced spin bound.
   #
   # Each part of `scripts/run-miri.sh`, which says what it runs and what it
-  # skips, has a job of its own. A part that the change does not reach passes
-  # early; one that this job cannot tell runs.
+  # skips, has a job of its own. On a pull request a part runs for a change, in
+  # more than comments, in a crate whose tests it runs or in a file that those
+  # tests read. It does not run for another change in a crate that they are built
+  # from: the daily run, which runs every part, finds a fault that such a change
+  # causes. A part left out passes early; one that this job cannot tell runs.
   miri:
     name: "Miri: ${{ matrix.part }}"
     runs-on: ubuntu-latest
@@ -1320,7 +1324,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [base, sha, hmac, xof, aes, records, cmac, ffi, ecc, rsa]
+        part: [base, sha, hmac, xof, aes, records, cmac, ffi, ecc_p256, ecc_p384, ecc_ecdh, ecc_c, rsa]
     steps:
       - uses: actions/checkout@v4
       - id: part
@@ -1329,7 +1333,7 @@ jobs:
         run: |
           if [ "${{ needs.scope.result }}" = success ] \
             && [[ " $PARTS " != *" ${{ matrix.part }} "* ]]; then
-            echo "nothing this part is built from changed — skipping (scripts/gate-scope.sh)"
+            echo "no code of a crate whose tests this part runs changed — skipping (scripts/gate-scope.sh)"
             echo "run=false" >> "$GITHUB_OUTPUT"
           fi
       - if: ${{ steps.part.outputs.run != 'false' }}

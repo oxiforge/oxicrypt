@@ -1,7 +1,8 @@
 //! The parts of `scripts/run-miri.sh`: that the `miri` job of `ci.yml` runs
 //! each, that a failed test or a required one that did not run fails it, and
-//! that `scripts/gate-scope.sh` selects a part, a crate for Kani and a fuzz
-//! target for a change to any crate it is built from.
+//! that `scripts/gate-scope.sh` selects a part for a change to a crate whose
+//! tests it runs, and a crate for Kani and a fuzz target for a change to any
+//! crate it is built from.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -96,7 +97,7 @@ skip_exact() {
   for name in "$@"; do filter="$filter and not test(=$name)"; done
   echo "$filter"
 }
-every=(base sha hmac xof aes records cmac ffi ecc rsa)
+every=(base sha hmac xof aes records cmac ffi ecc_p256 ecc_p384 ecc_ecdh ecc_c rsa)
 [ $# -gt 0 ] || { echo "usage: $me <part>... | all" >&2; exit 2; }
 parts=("$@")
 if [ "$*" = all ]; then parts=("${every[@]}"); fi
@@ -153,10 +154,41 @@ const FFI: &str = r#"  local skipped='^(rbg::tests::(drbg_header_statements|no_r
     'secret_eq::tests::secret_eq_refuses_before_the_module_is_operational$' \
     'secret_eq::tests::secret_eq_refuses_in_the_error_state$'"#;
 
-/// The part `ecc`, with the names it skips and the cases it runs in place.
-const ECC: &str = r#"  OXICRYPT_STATE_GUARD_CHILD=1 MIRIFLAGS=-Zmiri-env-forward=OXICRYPT_STATE_GUARD_CHILD \
-    run -p oxicrypt-ecdsa -p oxicrypt-ecdh -p oxicrypt-ffi --features fault-injection --lib \
-    --run-ignored all -E "(not package(oxicrypt-ffi) or test(/^ecc::/)) and $(skip_exact \
+/// The part `ecc_p256`, with the names it skips.
+const ECC_P256: &str = r#"  OXICRYPT_STATE_GUARD_CHILD=1 MIRIFLAGS=-Zmiri-env-forward=OXICRYPT_STATE_GUARD_CHILD \
+    run -p oxicrypt-ecdsa --features fault-injection,testing-interfaces --lib \
+    --run-ignored all -E "test(/^p256_/) and $(skip_exact \
+    p256_ecdsa::tests::each_known_answer_test_is_of_its_own_curve \
+    p256_ecdsa::tests::from_bytes_of_the_kat_scalar_derives_its_public_key_and_signs \
+    p256_ecdsa::tests::generate_then_sign_and_verify_roundtrips \
+    p256_ecdsa::tests::pairwise_consistency_rejects_a_foreign_public_key \
+    p256_ecdsa::tests::self_test_needs_both_answers \
+    p256_ecdsa::tests::self_test_passes \
+    p256_point::tests::scalar_mul_by_n_minus_one_is_minus_g \
+    p256_point::tests::scalar_mul_by_one_is_point \
+    p256_point::tests::scalar_mul_by_zero_is_identity)"
+  require p256_{ecdsa,field,keygen,point,scalar}::tests::"#;
+
+/// The part `ecc_p384`, with the names it skips.
+const ECC_P384: &str = r#"  OXICRYPT_STATE_GUARD_CHILD=1 MIRIFLAGS=-Zmiri-env-forward=OXICRYPT_STATE_GUARD_CHILD \
+    run -p oxicrypt-ecdsa --features fault-injection,testing-interfaces --lib \
+    --run-ignored all -E "test(/^p384_/) and $(skip_exact \
+    p384_ecdsa::tests::generate_then_sign_and_verify_roundtrips \
+    p384_ecdsa::tests::pairwise_consistency_rejects_a_foreign_public_key \
+    p384_ecdsa::tests::public_api_gated_on_operational \
+    p384_ecdsa::tests::self_test_needs_both_answers \
+    p384_ecdsa::tests::self_test_passes \
+    p384_point::tests::scalar_mul_by_n_minus_one_is_minus_g \
+    p384_point::tests::scalar_mul_by_one_is_point \
+    p384_point::tests::scalar_mul_by_zero_is_identity)"
+  require p384_{ecdsa,field,keygen,point,scalar}::tests::"#;
+
+/// The part `ecc_ecdh`, with the names it skips and the cases it runs in place.
+/// Its filter negates those of [`ECC_P256`] and [`ECC_P384`], so the three hold
+/// every test of `oxicrypt-ecdsa`.
+const ECC_ECDH: &str = r#"  OXICRYPT_STATE_GUARD_CHILD=1 MIRIFLAGS=-Zmiri-env-forward=OXICRYPT_STATE_GUARD_CHILD \
+    run -p oxicrypt-ecdsa -p oxicrypt-ecdh --features fault-injection --lib \
+    --run-ignored all -E "(package(oxicrypt-ecdh) or not (test(/^p256_/) or test(/^p384_/))) and $(skip_exact \
     ecdh::key_is_wiped_on_every_return \
     ecdh::tests::a_failed_known_answer_test_fails_initialization \
     ecdh::tests::a_generated_pair_is_d_and_its_public_key \
@@ -167,38 +199,9 @@ const ECC: &str = r#"  OXICRYPT_STATE_GUARD_CHILD=1 MIRIFLAGS=-Zmiri-env-forward
     ecdh::tests::counted::a_pair_is_refused_and_wiped_after_the_module_fails \
     ecdh::tests::counted::an_error_of_key_generation_precedes_the_final_state_check \
     ecdh::tests::counted::shared_secret_refused_after_error_state \
-    p256_ecdsa::tests::each_known_answer_test_is_of_its_own_curve \
-    p256_ecdsa::tests::from_bytes_of_the_kat_scalar_derives_its_public_key_and_signs \
-    p256_ecdsa::tests::generate_then_sign_and_verify_roundtrips \
-    p256_ecdsa::tests::pairwise_consistency_rejects_a_foreign_public_key \
-    p256_ecdsa::tests::self_test_needs_both_answers \
-    p256_ecdsa::tests::self_test_passes \
-    p256_point::tests::scalar_mul_by_n_minus_one_is_minus_g \
-    p256_point::tests::scalar_mul_by_one_is_point \
-    p256_point::tests::scalar_mul_by_zero_is_identity \
-    p384_ecdsa::tests::generate_then_sign_and_verify_roundtrips \
-    p384_ecdsa::tests::pairwise_consistency_rejects_a_foreign_public_key \
-    p384_ecdsa::tests::public_api_gated_on_operational \
-    p384_ecdsa::tests::self_test_needs_both_answers \
-    p384_ecdsa::tests::self_test_passes \
-    p384_point::tests::scalar_mul_by_n_minus_one_is_minus_g \
-    p384_point::tests::scalar_mul_by_one_is_point \
-    p384_point::tests::scalar_mul_by_zero_is_identity \
     tests::rfc5903 \
-    tests::shared_secret_wipes_on_drop \
-    ecc::deprecated_functions_refuse \
-    ecc::tests::c_verify_gives_no_verdict_after_error_state \
-    ecc::tests::verify_reads_the_whole_message \
-    ecc::ecdh_tests::ecdh_handle_is_consumed \
-    ecc::ecdh_tests::ecdh_handle_of_another_kind_is_left_alone \
-    ecc::ecdh_tests::ecdh_generate_walks_the_order_of_checks \
-    ecc::ecdh_tests::faults::ecdh_generate_failures \
-    ecc::ecdh_tests::faults::ecdh_generate_without_memory \
-    ecc::ecdh_tests::faults::ecdh_shared_secret_refused_after_error_state)"
-  require p{256,384}_{ecdsa,field,keygen,point,scalar}::tests:: ecdh::tests:: \
-    signed_digits::tests:: wipe::tests:: tests:: \
-    'ecc::verify_codes$' ecc::tests:: ecc::ecdh_tests::ecdh_ \
-    'ecc::ecdh_tests::faults::ecdh_every_end_of_a_handle_wipes_the_key$'
+    tests::shared_secret_wipes_on_drop)"
+  require ecdh::tests:: signed_digits::tests:: wipe::tests:: tests::
   local name case
   while IFS='|' read -r name case; do
     OXICRYPT_ECDH_CASE="$case" MIRIFLAGS=-Zmiri-env-forward=OXICRYPT_ECDH_CASE \
@@ -218,7 +221,24 @@ ecdh::tests::the_gate_comes_first_and_is_the_curves_own|cnsa 1.0
 ecdh::tests::the_gate_comes_first_and_is_the_curves_own|cnsa 2.0
 ecdh::tests::the_gate_comes_first_and_is_the_curves_own|cnsa 2.0 in the error state
 ecdh::tests::the_testing_interface_answers_during_the_self_tests|both curves
-RUNS
+RUNS"#;
+
+/// The part `ecc_c`, with the names it skips and the cases it runs in place.
+const ECC_C: &str = r#"  OXICRYPT_STATE_GUARD_CHILD=1 MIRIFLAGS=-Zmiri-env-forward=OXICRYPT_STATE_GUARD_CHILD \
+    run -p oxicrypt-ffi --features fault-injection --lib \
+    --run-ignored all -E "test(/^ecc::/) and $(skip_exact \
+    ecc::deprecated_functions_refuse \
+    ecc::tests::c_verify_gives_no_verdict_after_error_state \
+    ecc::tests::verify_reads_the_whole_message \
+    ecc::ecdh_tests::ecdh_handle_is_consumed \
+    ecc::ecdh_tests::ecdh_handle_of_another_kind_is_left_alone \
+    ecc::ecdh_tests::ecdh_generate_walks_the_order_of_checks \
+    ecc::ecdh_tests::faults::ecdh_generate_failures \
+    ecc::ecdh_tests::faults::ecdh_generate_without_memory \
+    ecc::ecdh_tests::faults::ecdh_shared_secret_refused_after_error_state)"
+  require 'ecc::verify_codes$' ecc::tests:: ecc::ecdh_tests::ecdh_ \
+    'ecc::ecdh_tests::faults::ecdh_every_end_of_a_handle_wipes_the_key$'
+  local name case
   while IFS='|' read -r name case; do
     OXICRYPT_STATE_GUARD_CHILD="$case" MIRIFLAGS=-Zmiri-env-forward=OXICRYPT_STATE_GUARD_CHILD \
       run -p oxicrypt-ffi --features fault-injection --lib -E "test(=$name)" </dev/null
@@ -342,7 +362,10 @@ fn script_faults(text: &str) -> Vec<String> {
             "base" => BASE_END,
             "records" => RECORDS,
             "ffi" => FFI,
-            "ecc" => ECC,
+            "ecc_p256" => ECC_P256,
+            "ecc_p384" => ECC_P384,
+            "ecc_ecdh" => ECC_ECDH,
+            "ecc_c" => ECC_C,
             "rsa" => RSA,
             _ => "",
         });
@@ -361,6 +384,7 @@ fn script_faults(text: &str) -> Vec<String> {
 }
 
 #[test]
+#[allow(clippy::too_many_lines, reason = "a table of faults")]
 fn miri_script_runs_the_named_tests() {
     let script = read_source(MIRI);
     assert_eq!(script_faults(&script), Vec::<String>::new());
@@ -426,11 +450,51 @@ fn miri_script_runs_the_named_tests() {
         ),
         (
             "    p256_ecdsa::tests::self_test_passes \\\n",
-            "    p256_ecdsa::tests::self_test_passes \\\n    ecdh::tests::rfc5903_in_both_directions \\\n",
-            form("ecc"),
+            "    p256_ecdsa::tests::self_test_passes \\\n    p256_ecdsa::tests::verify_answers \\\n",
+            form("ecc_p256"),
         ),
-        ("    'ecc::verify_codes$' ", "    ", form("ecc")),
-        ("ecc::deprecated_functions_refuse|Cnsa1\n", "", form("ecc")),
+        (
+            "  require p256_{ecdsa,field,",
+            "  require p256_{ecdsa,",
+            form("ecc_p256"),
+        ),
+        (
+            "-E \"test(/^p256_/) and",
+            "-E \"test(/^p256_ecdsa/) and",
+            form("ecc_p256"),
+        ),
+        (
+            "-E \"test(/^p384_/) and",
+            "-E \"test(/^p384_ecdsa/) and",
+            form("ecc_p384"),
+        ),
+        (
+            "  require p384_{ecdsa,field,keygen,point,scalar}::tests::\n",
+            "",
+            form("ecc_p384"),
+        ),
+        (
+            "or not (test(/^p256_/) or test(/^p384_/))",
+            "or test(/^(ecdh|signed_digits|wipe)::/)",
+            form("ecc_ecdh"),
+        ),
+        (" signed_digits::tests:: ", " ", form("ecc_ecdh")),
+        (
+            "ecdh::key_is_wiped_on_every_return|a refusing profile\n",
+            "",
+            form("ecc_ecdh"),
+        ),
+        (
+            "  require 'ecc::verify_codes$' ",
+            "  require ",
+            form("ecc_c"),
+        ),
+        (
+            "ecc::deprecated_functions_refuse|Cnsa1\n",
+            "",
+            form("ecc_c"),
+        ),
+        ("\npart_ecc_c() {\n", "\npart_ecc() {\n", form("ecc_c")),
         (
             "    verify::tests::verify_gate_precedes_the_inputs \\\n",
             "    verify::tests::verify_gate_precedes_the_inputs \\\n    verify::tests::verify_refuses_even_e \\\n",
@@ -475,7 +539,7 @@ fn miri_job(parts: &[&str]) -> String {
          timeout-minutes: 180 strategy: fail-fast: false matrix: part: [{}] steps: - uses: actions/checkout@v4 \
          - id: part env: PARTS: ${{{{ needs.scope.outputs.miri }}}} run: | if [ \"${{{{ needs.scope.result }}}}\" = success ] \\ \
          && [[ \" $PARTS \" != *\" ${{{{ matrix.part }}}} \"* ]]; then \
-         echo \"nothing this part is built from changed — skipping (scripts/gate-scope.sh)\" \
+         echo \"no code of a crate whose tests this part runs changed — skipping (scripts/gate-scope.sh)\" \
          echo \"run=false\" >> \"$GITHUB_OUTPUT\" fi \
          - if: ${{{{ steps.part.outputs.run != 'false' }}}} \
          run: rustup toolchain install nightly --profile minimal --component miri \
@@ -577,6 +641,10 @@ fn miri_job_runs_every_part() {
     let scope_form = "the scope job is not of the form";
     for (from, to, expected) in [
         ("part: [base, ", "part: [", form),
+        (" ecc_p256,", "", form),
+        (" ecc_p384,", "", form),
+        (" ecc_ecdh,", "", form),
+        (" ecc_c,", " ecc,", form),
         ("\n  miri:\n", "\n  other:\n", form),
         (
             "\n  miri:\n",
@@ -637,23 +705,13 @@ fn scope_list(scope: &str, name: &str) -> BTreeMap<String, Crates> {
         .map(|(list, _)| {
             list.lines()
                 .filter_map(|line| {
-                    let mut words = line.split_whitespace().filter(|word| *word != "+");
+                    let mut words = line.split_whitespace();
                     let name = words.next()?.to_owned();
                     Some((name, words.map(str::to_owned).collect()))
                 })
                 .collect()
         })
         .unwrap_or_default()
-}
-
-/// The list `miri_scope` with only the crates before each `+`, whose tests the
-/// part runs.
-fn tested_by_miri(scope: &str) -> BTreeMap<String, Crates> {
-    let lines: Vec<&str> = scope
-        .lines()
-        .map(|line| line.split(" + ").next().unwrap_or_default())
-        .collect();
-    scope_list(&lines.join("\n"), "miri_scope")
 }
 
 /// The faults of the list `miri_readers` of the scope script `scope`: a part of
@@ -700,9 +758,9 @@ fn miri_readers_are_listed() {
             "no test names",
         ),
         (
-            changed(&scope, line, "\necc      vendor/nist/"),
+            changed(&scope, line, "\necc_c    vendor/nist/"),
             miri.clone(),
-            "ecc is not in both",
+            "ecc_c is not in both",
         ),
         (
             scope.clone(),
@@ -923,25 +981,17 @@ fn gate_scope_lists_match_cargo() {
     // Each part, by the packages its commands name.
     let script = read_source(MIRI);
     let lines = script_lines(&script);
-    let mut tested: BTreeMap<String, Crates> = BTreeMap::new();
     let miri: BTreeMap<String, Crates> = miri_parts(&lines)
         .into_iter()
         .map(|part| {
-            let named: BTreeSet<String> = body(&lines, &format!("part_{part}"))
+            let named: Crates = body(&lines, &format!("part_{part}"))
                 .iter()
                 .flat_map(|l| l.split(' '))
-                .filter(|word| word.starts_with("oxicrypt-"))
+                .filter_map(|word| word.strip_prefix("oxicrypt-"))
                 .map(str::to_owned)
                 .collect();
             assert!(!named.is_empty(), "{part} names no crate");
-            let short = |name: &String| name.trim_start_matches("oxicrypt-").to_owned();
-            tested.insert(part.to_owned(), named.iter().map(short).collect());
-            let packages = if named.contains("oxicrypt-ffi") {
-                &ffi
-            } else {
-                &named
-            };
-            (part.to_owned(), closure(packages))
+            (part.to_owned(), named)
         })
         .collect();
     // Each crate that has a harness, by its first word on the line.
@@ -1004,16 +1054,16 @@ fn gate_scope_lists_match_cargo() {
             "{name}"
         );
     }
-    assert_eq!(
-        list_faults(&tested_by_miri(&scope), &tested),
-        Vec::<String>::new()
-    );
 
-    // A crate left out, one too many, a line left out, and no list.
+    // A crate left out, one too many, and a line left out.
     for (from, to, name) in [
-        ("\naes      aes + aes-accel ", "\naes      aes + ", "aes"),
-        ("\nhmac     hmac + ", "\nhmac     hmac + rsa ", "hmac"),
-        ("\nxof      xof ", "\nother    xof ", "other"),
+        ("\nbase      aes-accel ", "\nbase      ", "base"),
+        ("\nhmac      hmac\n", "\nhmac      hmac sha\n", "hmac"),
+        ("\nxof       xof\n", "\nother     xof\n", "xof"),
+        ("\necc_p256  ecdsa\n", "\necc_p256  ecdsa ffi\n", "ecc_p256"),
+        ("\necc_p384  ecdsa\n", "\necc_p384  ecdh\n", "ecc_p384"),
+        ("\necc_ecdh  ecdh ecdsa\n", "\necc_ecdh  ecdh\n", "ecc_ecdh"),
+        ("\necc_c     ffi\n", "\n", "ecc_c"),
     ] {
         let faults = list_faults(&scope_list(&changed(&scope, from, to), "miri_scope"), &miri);
         assert!(
@@ -1021,14 +1071,6 @@ fn gate_scope_lists_match_cargo() {
             "{from} -> {to}: {faults:?}"
         );
     }
-    // A crate whose tests a part runs moved after the `+`.
-    let moved = changed(
-        &scope,
-        " zeroize + imageread sha",
-        " + imageread sha zeroize",
-    );
-    let faults = list_faults(&tested_by_miri(&moved), &tested);
-    assert!(faults.iter().any(|f| f.starts_with("base: ")), "{faults:?}");
     // A target that is in a manifest and in no list, and a call of a function
     // from another family.
     for (from, to, name) in [

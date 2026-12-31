@@ -12,6 +12,8 @@ import io
 import json
 import os
 import re
+import resource
+import shutil
 import signal
 import subprocess
 import sys
@@ -22,9 +24,18 @@ import unittest
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-spec = importlib.util.spec_from_file_location("run_gates", os.path.join(HERE, "run-gates.py"))
-rg = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(rg)
+
+
+def script_module(name):
+    """The script of this folder, as a module."""
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), os.path.join(HERE, f"{name}.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+rg = script_module("run-gates")
+comments = script_module("comments-only")
 
 WORKFLOW, GATES = rg.load()
 # The function itself, which the class `Memory` replaces in the module.
@@ -288,6 +299,215 @@ version = "0.1.0"
         empty = script_scope("--paths", stdin=subprocess.DEVNULL)
         self.assertEqual(empty["packages"], "none")
 
+    def test_a_list_that_bash_cannot_hold_selects_everything(self):
+        """Bash writes a here-string longer than a pipe holds to a temporary file,
+        which a limit on the size of files stops."""
+        def no_files():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+
+        paths = "".join(f"docs/{n:060}.md\n" for n in range(1500))
+        self.assertGreater(len(paths), 1 << 16)
+        self.assertEqual(script_scope("--paths", input=paths)["packages"], "none", "the control")
+        short = script_scope("--paths", input="docs/x.md\n", preexec_fn=no_files)
+        self.assertEqual(short["packages"], "none", "the control")
+        limited = script_scope("--paths", input=paths, preexec_fn=no_files)
+        self.assert_everything(limited, "could not read every changed path")
+
+    # A string and a raw string that hold what starts a comment, documentation
+    # with an example and with one that an attribute opens, and a comment of each
+    # other kind.
+    SOURCE = '''//! Header.
+//!
+#![cfg_attr(not(feature = "x"), doc = "```compile_fail")]
+#![cfg_attr(feature = "x", doc = "```")]
+//! let of_the_header = 1;
+//! ```
+//!
+//! After the header.
+
+/// Says a thing.
+///
+/// ```
+/// let fenced = 2;
+/// ```
+#[inline]
+/// Says more.
+fn f<'a>(s: &'a str) -> char { // trailing
+    let _u = "http://a/* b */"; /* block /* nested */ end */
+    let _r = r#"// raw "quoted"
+
+"#;
+    let _c = ('"', b'/', '\\'', "\\"// in");
+    // inline
+    g(1, /* second */ 2);
+    'x'
+}
+'''
+    # What a change of comments alone does not select.
+    CODE_ALONE = {"miri": "", "kani": "", "fuzz": "", "maxwell": "false"}
+
+    def changed_scopes(self, path, before, after):
+        """The decision for a change of the file from one text to another: between
+        two commits, and between a commit and the working tree."""
+        self.commit(path, before)
+        self.write(path, after)
+        beside = script_scope("--paths", "HEAD", cwd=self.root, input=path + "\n")
+        self.commit(path, after)
+        return self.scope("HEAD~1", "HEAD"), beside
+
+    def assert_code(self, scope, path, why):
+        """The decision is the one for a change of the file's code."""
+        whole = rg.scope_of([path])
+        self.assertEqual({**scope, "reason": ""}, {**whole, "reason": ""}, why)
+        self.assertNotEqual({k: scope[k] for k in self.CODE_ALONE}, self.CODE_ALONE, why)
+
+    def test_a_change_of_comments_selects_only_what_reads_them(self):
+        commented = self.SOURCE.replace("// inline", "// Another.")
+        for path in (
+            "crates/oxicrypt-ecdsa/src/lib.rs",
+            "crates/oxicrypt-aes/src/ccm.rs",
+            "crates/oxicrypt-aes/tests/new.rs",
+            "crates/oxicrypt-sha/tests/common/mod.rs",
+            "crates/oxicrypt-ffi/fuzz/fuzz_targets/aes_handles.rs",
+            "crates/oxicrypt-maxwell/src/lib.rs",
+        ):
+            whole = rg.scope_of([path])
+            want = {**whole, **self.CODE_ALONE, "jobs": whole["jobs"].replace(",miri,", ","), "reason": ""}
+            for scope in self.changed_scopes(path, self.SOURCE, commented):
+                self.assertEqual({**scope, "reason": ""}, want, path)
+                gates = {"clippy", "test", "doctests", "build", "bindings"}
+                self.assertEqual(gates & set(choose(scope)[0]), gates & set(choose(whole)[0]), path)
+                if path in ("crates/oxicrypt-ecdsa/src/lib.rs", "crates/oxicrypt-aes/src/ccm.rs"):
+                    self.assertLessEqual(gates, set(choose(scope)[0]), path)
+            # The control: the same file with a change of its code.
+            for scope in self.changed_scopes(path, self.SOURCE, commented.replace("'x'", "'y'")):
+                self.assert_code(scope, path, path)
+
+    def test_a_changed_line_of_an_example_selects_the_job_that_runs_it(self):
+        changed = self.SOURCE.replace("let fenced = 2;", "let fenced = 4;")
+        self.assertNotEqual(changed, self.SOURCE)
+        for scope in self.changed_scopes("crates/oxicrypt-ecdsa/src/lib.rs", self.SOURCE, changed):
+            self.assertEqual({k: scope[k] for k in self.CODE_ALONE}, self.CODE_ALONE)
+            self.assertIn("doctests", choose(scope)[0])
+
+    def test_the_other_files_of_a_change_of_comments_select_what_they_select(self):
+        source, document = "crates/oxicrypt-ecdsa/src/lib.rs", "crates/oxicrypt-ecdsa/README.md"
+        other = "crates/oxicrypt-rsa/src/lib.rs"
+        self.commit(source, self.SOURCE)
+        self.write(source, self.SOURCE.replace("// inline", ""))
+        vectors = "vendor/nist/acvp-server/gen-val/json-files/RSA-sigVer-FIPS186-5/a.json"
+        for path, miri in ((document, "ecc_p256 ecc_p384 ecc_ecdh"), (other, "rsa"), (vectors, "rsa")):
+            self.write(path, "one\n")
+            both = script_scope("--paths", "HEAD", cwd=self.root, input=f"{source}\n{path}\n")
+            self.assertEqual(both["miri"], miri, path)
+            alone, whole = rg.scope_of([path]), rg.scope_of([source, path])
+            for key in both.keys() - {"jobs", "reason"}:
+                want = alone if key in self.CODE_ALONE else whole
+                self.assertEqual(both[key], want[key], (path, key))
+
+    def test_a_change_of_more_than_comments_is_one_of_code(self):
+        path = "crates/oxicrypt-ecdsa/src/lib.rs"
+        for why, old, new in (
+            ("a string that holds `//`", "http://a", "http://b"),
+            ("the string of a `doc` attribute", "```compile_fail", "```no_run"),
+            ("a comment and a line of code", "    // inline\n", "    // Another.\n    h();\n"),
+            ("a text without an end", "// inline", "/* inline"),
+        ):
+            self.assertEqual(self.SOURCE.count(old), 1, old)
+            for scope in self.changed_scopes(path, self.SOURCE, self.SOURCE.replace(old, new)):
+                self.assert_code(scope, path, why)
+
+    def test_a_documentation_comment_that_appears_is_code(self):
+        path = "crates/oxicrypt-ffi/fuzz/fuzz_targets/hash_handles.rs"
+        for old, new, fuzz in (
+            ("    'x'\n}\n", "    'x'\n}\n/// The end.\n", "hash_handles"),
+            ("// inline", "/// inline", "hash_handles"),
+            ("/// Says more.", "/// Says less.", ""),
+            ("/// Says more.", "/// Says more.\n/// And this.", ""),
+        ):
+            self.assertEqual(self.SOURCE.count(old), 1, old)
+            for scope in self.changed_scopes(path, self.SOURCE, self.SOURCE.replace(old, new)):
+                self.assertEqual(scope["fuzz"], fuzz, new)
+
+    def test_the_merge_base_is_compared_with_the_head(self):
+        path = "crates/oxicrypt-ecdsa/src/lib.rs"
+        code = self.SOURCE.replace("'x'", "'y'")
+        self.commit(path, self.SOURCE)
+        git_in(self.root, "checkout", "-b", "topic")
+        self.commit(path, code)
+        self.write(path, self.SOURCE.replace("// inline", "// In the working tree."))
+        self.assert_code(self.scope("main", "topic"), path, "another working tree")
+        git_in(self.root, "checkout", "-f", "main")
+        self.commit(path, code.replace("// inline", "// On main."))
+        git_in(self.root, "checkout", "topic")
+        self.assert_code(self.scope("main", "topic"), path, "the same change on main")
+
+    def test_a_file_that_cannot_be_compared_is_one_of_code(self):
+        path = "crates/oxicrypt-ecdsa/src/lib.rs"
+        commented = self.SOURCE.replace("// inline", "// Another.")
+
+        def beside(*base):
+            return script_scope("--paths", *base, cwd=self.root, input=path + "\n")
+
+        self.write(path, commented)
+        self.assert_code(beside("HEAD"), path, "a new file")
+        self.commit(path, commented)
+        self.assert_code(self.scope("HEAD~1", "HEAD"), path, "a new file")
+        self.assert_code(beside("HEAD"), path, "a file with no change")
+        self.commit(path, self.SOURCE)
+        self.assertEqual(beside("HEAD~1")["miri"], "", "the control")
+        for base in ((), ("",), ("no-such-commit",)):
+            self.assert_code(beside(*base), path, base)
+        full = os.path.join(self.root, path)
+        os.chmod(full, 0o755)
+        self.assert_code(beside("HEAD~1"), path, "another mode")
+        git_in(self.root, "commit", "-a", "-m", "mode")
+        self.assert_code(self.scope("HEAD~2", "HEAD"), path, "another mode")
+        os.chmod(full, 0o644)
+        with open(full, "ab") as f:
+            f.write(b"// \xff\n")
+        self.assert_code(beside("HEAD~2"), path, "no text")
+        self.write(path, self.SOURCE)
+        if os.geteuid() != 0:
+            os.chmod(full, 0)
+            self.assert_code(beside("HEAD~2"), path, "a file made unreadable")
+            os.chmod(full, 0o644)
+        os.rename(full, os.path.join(self.root, "crates/oxicrypt-ecdsa/src/moved.rs"))
+        self.assert_code(beside("HEAD~2"), path, "a file removed")
+        self.write("crates/oxicrypt-ecdsa/src/moved.rs", commented)
+        os.symlink("moved.rs", full)
+        # The file in HEAD is executable, and a link has the execute bit too, so
+        # the mode alone does not tell them apart.
+        self.assert_code(beside("HEAD"), path, "a link in its place")
+        git_in(self.root, "add", "-A")
+        git_in(self.root, "commit", "-m", "move")
+        self.assert_code(self.scope("HEAD~2", "HEAD"), path, "a file moved")
+
+    def test_without_an_interpreter_every_change_is_one_of_code(self):
+        path = "crates/oxicrypt-ecdsa/src/lib.rs"
+        self.commit(path, self.SOURCE)
+        self.write(path, self.SOURCE.replace("// inline", "// Another."))
+        tools = os.path.join(self.root, "tools")
+        os.mkdir(tools)
+        for tool in ("bash", "awk", "cat", "dirname", "git", "grep", "wc"):
+            os.symlink(shutil.which(tool), os.path.join(tools, tool))
+
+        def scope():
+            environment = {**os.environ, "PATH": tools}
+            return script_scope("--paths", "HEAD", cwd=self.root, input=path + "\n", env=environment)
+
+        self.assertIsNone(shutil.which("python3", path=tools))
+        self.assert_code(scope(), path, "no interpreter")
+        self.assertIn("could not be told apart", scope()["reason"])
+        python = os.path.join(tools, "python3")
+        self.write("tools/python3", f"#!/bin/sh\necho {path}\nexit 1\n")
+        os.chmod(python, 0o755)
+        self.assert_code(scope(), path, "an answer before a failure")
+        os.remove(python)
+        os.symlink(sys.executable, python)
+        self.assertEqual(scope()["miri"], "", "the control")
+
     def test_only_an_exact_answer_skips_a_package(self):
         def skipped(selected, *packages):
             return subprocess.run(
@@ -320,6 +540,92 @@ version = "0.1.0"
         self.assertFalse(skipped("none"))
         self.assertFalse(skipped("none", ""))
         self.assertFalse(skipped("oxicrypt-rsa", "oxicrypt-aes", ""))
+
+
+class Comments(unittest.TestCase):
+    """What `scripts/comments-only.py` takes for a comment."""
+
+    def same(self, old, new):
+        self.assertEqual(Scope.SOURCE.count(old), 1, old)
+        return comments.same_code(Scope.SOURCE, Scope.SOURCE.replace(old, new))
+
+    def test_a_comment_may_change_come_and_go(self):
+        for old, new in (
+            ("Header.", "Another header."),
+            ("//! After the header.\n", ""),
+            ("Says a thing.", "States a thing.\n///\n/// In two paragraphs."),
+            ("Says more.", "Says less."),
+            ("let of_the_header = 1;", "let of_the_header = 2;"),
+            ("/// ```\n/// let fenced = 2;\n/// ```\n", ""),
+            (" // trailing", ""),
+            ("nested */ end", "deeper /* and deeper */ */ end"),
+            (" /* block /* nested */ end */", ""),
+            ("    // inline\n", "\n"),
+            ("    // inline\n", "    // inline\n    // and more\n"),
+            ("/* second */ ", ""),
+            ("    'x'", "    /* last */ 'x'"),
+        ):
+            self.assertTrue(self.same(old, new), (old, new))
+
+    def test_what_is_no_comment_is_code(self):
+        for old, new in (
+            ("'x'", "'y'"),
+            ("    'x'", "     'x'"),
+            ("'\"', b'/'", "'\"', b'*'"),
+            ("a/* b */", "a/* c */"),
+            ("// raw", "// row"),
+            ('"quoted"\n\n"#', '"quoted"\n"#'),
+            ("// in\")", "// on\")"),
+            ("    g(1", "    // g(1"),
+            ("    // inline", "    inline();"),
+            ("```compile_fail", "```no_run"),
+        ):
+            self.assertFalse(self.same(old, new), (old, new))
+        self.assertFalse(comments.same_code("a b\n", "ab\n"))
+        self.assertFalse(comments.same_code("a/**/b\n", "ab\n"))
+        self.assertTrue(comments.same_code("a/**/b\n", "a b\n"))
+        for c in "&|<>=:.-+*!%^#$?@~":
+            self.assertFalse(comments.same_code(f"a {c} /**/{c} b\n", f"a {c}{c} b\n"), c)
+            self.assertFalse(comments.same_code(f"a {c}/* */{c} b\n", f"a {c}{c} b\n"), c)
+
+    def test_a_raw_string_starts_where_a_token_does(self):
+        for text in (
+            r'm!(r#r"\"// old");',
+            r"""m!('r"\"// old");""",
+            r'm!("a"r"\"// old");',
+            r'm!("a"r#b"\"// old");',
+            r"m!('a'r" + r'"\"// old");',
+            r'm!(0xr"\"// old");',
+        ):
+            self.assertFalse(comments.same_code(text, text.replace("old", "new")), text)
+        for prefix in ("r", "br", "cr"):
+            for hashes in ("", "#"):
+                text = f'f({prefix}{hashes}"\\"{hashes}, "x // old");\n'
+                self.assertFalse(comments.same_code(text, text.replace("old", "new")), text)
+                after = f'f({prefix}{hashes}"\\"{hashes}); // old\n'
+                self.assertTrue(comments.same_code(after, after.replace("old", "new")), after)
+        for text in ("f('a, 'abc'); // old\n", "f(é); // old\n"):
+            with self.assertRaises(comments.Unreadable, msg=text):
+                comments.same_code(text, text.replace("old", "new"))
+
+    def test_documentation_comments_keep_their_place(self):
+        for old, new, same in (
+            ("fn f() {}\n", "fn f() {}\n/// d\n", False),
+            ("fn f() {}\n", "/** d */ fn f() {}\n", False),
+            ("//! d\nfn f() {}\n", "/// d\nfn f() {}\n", False),
+            ("//! d\nfn f() {}\n", "//! d\n/// e\nfn f() {}\n", False),
+            ("/*! d */\nfn f() {}\n", "/** d */\nfn f() {}\n", False),
+            ("// d\nfn f() {}\n", "/// d\nfn f() {}\n", False),
+            ("/// d\nfn f() {}\n", "fn f() {}\n", False),
+            ("f(/** d */ a, b)\n", "f(a, /** d */ b)\n", False),
+            ("/// d\n#[a]\nfn f() {}\n", "/// d\n#[a]\n/// e\nfn f() {}\n", False),
+            ("/// d\nfn f() {}\n", "/// e\n// plain\n\n/// g\nfn f() {}\n", True),
+            ("//! d\n/// e\nfn f() {}\n", "//! d\n//! g\n/// h\n/// i\nfn f() {}\n", True),
+            ("fn f() {}\n", "//// d\nfn f() {}\n", True),
+            ("fn f() {}\n", "/*** d */\nfn f() {}\n", True),
+            ("fn f() {}\n", "/**/\nfn f() {}\n", True),
+        ):
+            self.assertEqual(comments.same_code(old, new), same, (old, new))
 
 
 class Choice(unittest.TestCase):
@@ -419,9 +725,36 @@ class Choice(unittest.TestCase):
         self.assertEqual(parts(chosen("crates/oxicrypt-rsa/src/lib.rs"), "fuzz"), {"rsa_handles"})
         self.assertEqual(parts(chosen("crates/oxicrypt-dh/src/lib.rs"), "fuzz"), set())
 
+    def test_a_miri_part_is_chosen_by_the_crates_it_tests_and_no_other(self):
+        tested = {
+            "aes": {"aes", "records"},
+            "aes-accel": {"base"},
+            "cmac": {"cmac"},
+            "ecdh": {"ecc_ecdh"},
+            "ecdsa": {"ecc_p256", "ecc_p384", "ecc_ecdh"},
+            "ffi": {"ffi", "ecc_c", "rsa"},
+            "hmac": {"hmac"},
+            "keccak-accel": {"base"},
+            "module": {"base"},
+            "platform": {"base"},
+            "rsa": {"rsa"},
+            "sha": {"sha"},
+            "sha-accel": {"base"},
+            "xof": {"xof"},
+            "zeroize": {"base"},
+        }
+        self.assertEqual(set().union(*tested.values()), parts(GATES, "miri"))
+        packages = scope_table("package_scope")
+        self.assertIn("oxicrypt-imageread", packages)
+        for package, (folder, *_) in packages.items():
+            for name in ("src/new.rs", "tests/new.rs"):
+                want = tested.get(package.removeprefix("oxicrypt-"), set())
+                scope = rg.scope_of([f"{folder}/{name}"])
+                self.assertEqual(set(scope["miri"].split()), want, (package, name))
+        self.assertEqual(set(rg.scope_of(None)["miri"].split()), parts(GATES, "miri"))
+
     def test_a_crate_chooses_what_is_built_from_it(self):
         gates = chosen("crates/oxicrypt-aes/src/ccm.rs")
-        self.assertEqual(parts(gates, "miri"), {"aes", "records", "cmac", "ffi", "ecc", "rsa"})
         self.assertEqual(
             parts(gates, "kani"), {"oxicrypt-aes", "oxicrypt-cmac", "oxicrypt-ffi"}
         )
@@ -431,7 +764,6 @@ class Choice(unittest.TestCase):
         self.assertLessEqual({"bindings", "release-scripts"}, chosen("crates/oxicrypt-cmac/src/lib.rs"))
 
         gates = chosen("crates/oxicrypt-rsa/src/lib.rs")
-        self.assertEqual(parts(gates, "miri"), {"rsa", "ffi", "ecc"})
         self.assertEqual(parts(gates, "kani"), {"oxicrypt-ffi"})
         self.assertIn("test", gates)
 
@@ -457,7 +789,7 @@ class Choice(unittest.TestCase):
             self.assertEqual(",miri," in rg.scope_of(paths)["jobs"], bool(miri), paths)
         # A part that the package selects too is listed once.
         listed = rg.scope_of([vectors, "crates/oxicrypt-rsa/src/lib.rs"])["miri"].split()
-        self.assertEqual(sorted(listed), ["ecc", "ffi", "rsa"])
+        self.assertEqual(listed, ["rsa"])
 
     def test_the_slices_leave_out_what_another_job_tests(self):
         for path, package in (
@@ -1579,6 +1911,7 @@ class Memory(unittest.TestCase):
     def test_a_pass_under_other_conditions_leaves_the_merge_base(self):
         packages = self.scoped()
         self.write("scripts/step.sh", "true")
+        self.write("scripts/comments-only.py", "one")
         self.write("scripts/gate-scope.sh", "one")
         self.write("scripts/run-gates.py", "one")
         self.write("scripts/other.sh", "one")
@@ -1601,6 +1934,7 @@ class Memory(unittest.TestCase):
         for name, change in {
             "a script it names": lambda: self.write("scripts/step.sh", "false"),
             "the script that chooses": lambda: self.write("scripts/gate-scope.sh", "two"),
+            "the script that one calls": lambda: self.write("scripts/comments-only.py", "two"),
             "this script": lambda: self.write("scripts/run-gates.py", "two"),
             "its job": lambda: self.gates["g"][0].update(env={"A": "b"}),
             "the toolchain": tool,

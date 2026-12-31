@@ -12,7 +12,8 @@
 #                        slices of the `test` job: without oxicrypt-maxwell,
 #                        which has a job of its own, and without the packages
 #                        that hold no test. `none` when nothing is left
-#   maxwell=true|false   whether oxicrypt-maxwell is one of `packages`
+#   maxwell=true|false   whether oxicrypt-maxwell is one of `packages`, for a
+#                        change of more than comments
 #   jobs=,<name>,...,    the jobs of `.github/workflows/ci.yml` that `job_scope`
 #                        below names and the change needs, each between commas,
 #                        and `miri` when it needs a part of that
@@ -25,6 +26,17 @@
 #                        it then
 #   fuzz=<targets>       the targets to give `scripts/run-fuzz.sh`, one a run.
 #                        Empty when the change needs none
+#
+# A Rust file whose changes are comments alone counts for `packages`, `tests`,
+# `jobs` and `bindings`, and for none of `miri`, `kani`, `fuzz` and `maxwell`,
+# which take up to an hour and more, and whose builds hold the text of no
+# comment. That is true of the Rust examples in documentation comments too: none
+# of the four builds them, and `doctests`, one of `jobs`, does.
+# `scripts/comments-only.py` compares the file at both ends of the change. A
+# documentation comment where there was none, or none where there was one, counts
+# as code, since it can stop a build. So does a file that is new, removed, moved
+# or of another mode, or that it cannot follow. Without a commit to compare with,
+# without Python, or when that script fails, every change counts as code.
 #
 # Why a script rather than a `paths:` filter in the workflow, or a second copy
 # of the lists in YAML:
@@ -51,9 +63,10 @@
 #                                        # classify the paths on stdin, one per
 #                                        # line (the pre-push hook passes the
 #                                        # working tree's uncommitted changes),
-#                                        # with the `Cargo.lock` of the working
-#                                        # tree compared with that of <commit>,
-#                                        # which may be a tree
+#                                        # with the `Cargo.lock` and the Rust
+#                                        # files of the working tree compared
+#                                        # with those of <commit>, which may be a
+#                                        # tree
 #   scripts/gate-scope.sh --unaffected <package>...
 #       succeeds, and says why, only when $PACKAGES, the value of `packages=`,
 #       shows that the change affects none of these packages. Written
@@ -67,10 +80,12 @@
 # cost of running too little is an ungated change. Those are not comparable, and
 # the code below never treats them as if they were.
 #
-# Two things are left to the daily run, which runs every job, but neither the Kani
-# proofs nor the fuzz targets: a feature that a manifest turns on in a package it
-# is built from, for a build of the whole workspace, and an edit of a script or a
-# workflow that breaks a job which the change does not select.
+# Three things are left to the daily run, which runs every job, but neither the
+# Kani proofs nor the fuzz targets: a feature that a manifest turns on in a
+# package it is built from, for a build of the whole workspace; an edit of a
+# script or a workflow that breaks a job which the change does not select; and
+# undefined behaviour that a change in one crate causes in the tests of another,
+# for which `miri=` names no part.
 
 set -uo pipefail
 
@@ -206,7 +221,7 @@ if [ "$base" = "--unaffected" ]; then
         echo "\$PACKAGES is not a list of packages" >&2
         exit 1
     fi
-    if [ "$selected" = none ]; then names=("$1"); else read -r -a names <<<"$selected"; fi
+    if [ "$selected" = none ]; then names=("$1"); else read -r -a names <<<"$selected" || exit 1; fi
     # Neither is a name that no list holds, in the question or the answer.
     for package in "$@" "${names[@]}"; do
         found=false
@@ -229,31 +244,25 @@ if [ "$base" = "--unaffected" ]; then
     exit 0
 fi
 
-# What each part of `scripts/run-miri.sh`, each crate of
-# `scripts/check-kani-proofs.sh` and each target of `scripts/run-fuzz.sh` is
-# built from: the name, then the crates without their `oxicrypt-` prefix,
-# development dependencies included. For Miri, those before `+` are the ones
-# whose tests the part runs: a change to a test file reaches no other. The `ffi`
-# lines, and the fuzz targets of `oxicrypt-ffi`, hold the crates that the
-# functions they reach are built from, with those that starting the module
-# needs, not every crate the C library links: a fault that only compiling one of
-# the others under Miri or Kani shows is left to the daily run and to the run of
-# every proof before a release, and the self-test of an algorithm that a target
-# does not call is left to the tests of its crate. Those fuzz targets also hold
-# the signer, which their script builds and runs. The `tools/doc-guard` test
-# `gate_scope_lists_match_cargo` compares the three lists with the sources and
-# with Cargo's own.
+# The crates whose tests each part of `scripts/run-miri.sh` runs, without their
+# `oxicrypt-` prefix. A change in a crate that those are built from selects no
+# part of theirs, but for a file that `package_readers` says their tests read.
+# The `tools/doc-guard` test `gate_scope_lists_match_cargo` compares the list
+# with that script.
 miri_scope='
-base     aes-accel keccak-accel module platform sha-accel zeroize + imageread sha test-vectors
-sha      sha + imageread keccak-accel module platform sha-accel test-vectors zeroize
-hmac     hmac + imageread keccak-accel module platform sha sha-accel test-vectors zeroize
-xof      xof + imageread keccak-accel module platform sha sha-accel test-vectors zeroize
-aes      aes + aes-accel imageread module platform zeroize
-records  aes + aes-accel imageread module platform zeroize
-cmac     cmac + aes aes-accel imageread module platform zeroize
-ffi      ffi + aes aes-accel cmac drbg ecdh ecdsa entropy hmac imageread integrity keccak-accel ml-dsa module platform rsa sha sha-accel test-vectors timer xof zeroize
-ecc      ecdh ecdsa ffi + aes aes-accel cmac drbg entropy hmac imageread integrity keccak-accel ml-dsa module platform rsa sha sha-accel test-vectors timer xof zeroize
-rsa      ffi rsa + aes aes-accel cmac drbg ecdh ecdsa entropy hmac imageread integrity keccak-accel ml-dsa module platform sha sha-accel test-vectors timer xof zeroize
+base      aes-accel keccak-accel module platform sha-accel zeroize
+sha       sha
+hmac      hmac
+xof       xof
+aes       aes
+records   aes
+cmac      cmac
+ffi       ffi
+ecc_p256  ecdsa
+ecc_p384  ecdsa
+ecc_ecdh  ecdh ecdsa
+ecc_c     ffi
+rsa       ffi rsa
 '
 # The files outside every package that a part of `scripts/run-miri.sh` opens: the
 # part, then each file or folder. Only a part that turns Miri's isolation off can
@@ -262,6 +271,17 @@ rsa      ffi rsa + aes aes-accel cmac drbg ecdh ecdsa entropy hmac imageread int
 miri_readers='
 rsa      vendor/nist/acvp-server/gen-val/json-files/RSA-sigVer-FIPS186-5
 '
+# What each crate of `scripts/check-kani-proofs.sh` and each target of
+# `scripts/run-fuzz.sh` is built from: the name, then the crates without their
+# `oxicrypt-` prefix, development dependencies included. The `oxicrypt-ffi` line,
+# and the fuzz targets of `oxicrypt-ffi`, hold the crates that the functions they
+# reach are built from, with those that starting the module needs, not every
+# crate the C library links: a fault that only compiling one of the others under
+# Kani shows is left to the run of every proof before a release, and the
+# self-test of an algorithm that a target does not call is left to the tests of
+# its crate. Those fuzz targets also hold the signer, which their script builds
+# and runs. The `tools/doc-guard` test `gate_scope_lists_match_cargo` compares
+# both lists with the sources and with Cargo's own.
 kani_scope='
 oxicrypt-aes     aes aes-accel imageread module platform zeroize
 oxicrypt-cmac    aes aes-accel cmac imageread module platform zeroize
@@ -280,21 +300,13 @@ estimators       hmac imageread integrity keccak-accel maxwell ml-dsa module pla
 '
 
 # The names of the lines of the list $1, separated by spaces: every one when
-# $2 is `all`, else those that name a word of the space-separated list $2, or,
-# before a `+`, one of the list $3.
+# $2 is `all`, else those that name a word of the space-separated list $2.
 select_lines() {
-    awk -v changed="$2" -v tested="${3:-}" '
-        BEGIN {
-            n = split(changed, c, " "); for (i = 1; i <= n; i++) is[c[i]] = 1
-            n = split(tested, c, " "); for (i = 1; i <= n; i++) test[c[i]] = 1
-        }
+    awk -v changed="$2" '
+        BEGIN { n = split(changed, c, " "); for (i = 1; i <= n; i++) is[c[i]] = 1 }
         NF {
             hit = (changed == "all")
-            first = 1
-            for (i = 1; i <= NF; i++) {
-                if ($i == "+") first = 0
-                if (($i in is) || first && ($i in test)) hit = 1
-            }
+            for (i = 1; i <= NF; i++) if ($i in is) hit = 1
             if (hit) { printf "%s%s", sep, $1; sep = " " }
         }
     ' <<<"$1"
@@ -377,7 +389,7 @@ find_package() {
             inside="${1#"$directory"/}"
             return
         fi
-    done <<<"$package_scope"
+    done <<<"$package_scope" || emit_everything "could not read the list of the packages"
 }
 
 # What differs between the texts $1 and $2 of `Cargo.lock`: the name of each
@@ -426,8 +438,17 @@ only_own_lock_entries() {
         owner="$(awk -v name="$name" '$1 == name { print $1 }' <<<"$package_scope")"
         if [ -z "$owner" ] && [ "$name" != doc-guard ]; then return 1; fi
         more="$more ${owner#oxicrypt-}"
-    done <<<"$changes"
+    done <<<"$changes" || return 1
     changed_packages="$changed_packages$more"
+    code_packages="$code_packages$more"
+}
+
+# Print the paths among $1 that are Rust files whose changes, between `lock_base`
+# and `lock_head`, are comments alone, or fail when that cannot be told.
+comments_alone() {
+    local script
+    script="$(dirname "${BASH_SOURCE[0]}")/comments-only.py"
+    python3 -I "$script" "$lock_base" ${lock_head:+"$lock_head"} <<<"$1" 2>/dev/null
 }
 
 # The cargo-nextest filter for the packages $1.
@@ -444,17 +465,24 @@ filter_of() {
     echo "${filter:-none}"
 }
 
-# What the change touches. `changed` holds the paths, one a line, and
-# `changed_inside` those inside a package. `changed_packages` holds the packages,
-# without their `oxicrypt-` prefix, with a changed file that is not one of their
-# tests, and `changed_tests` those with a changed test file. `changed_fuzz` holds
-# the fuzz targets that changed, and the packages whose fuzz folder did. The rest
-# say what is selected whole. `Cargo.lock` is compared between `lock_base` and
+# What the change touches. `changed` holds the paths, one a line.
+# `changed_packages` holds the packages, without their `oxicrypt-` prefix, with a
+# changed file that is not one of their tests, and `changed_tests` those with a
+# changed test file. `commented` holds the Rust files whose changes are comments
+# alone. `code`, `code_packages` and `code_tests` hold the same as the first
+# three without those files, and `code_inside` the paths of `code` inside a
+# package. `changed_fuzz` holds the fuzz targets whose code changed, and the
+# packages whose fuzz folder did. The rest say what is selected whole.
+# `Cargo.lock` and the Rust files are compared between `lock_base` and
 # `lock_head`, or the working tree without one.
 changed=""
-changed_inside=""
 changed_packages=""
 changed_tests=""
+commented=""
+code=""
+code_inside=""
+code_packages=""
+code_tests=""
 changed_fuzz=""
 every_package=false
 every_miri=false
@@ -467,7 +495,15 @@ lock_head=""
 # Print the decision, with the reason $1, and stop.
 emit() {
     # A selection that failed is no decision, so nothing is printed.
-    local embedding built readers packages words package jobs miri kani fuzz opening part
+    local embedding built readers packages words package jobs miri kani fuzz opening part maxwell
+    # First for the changes that are more than comments, for `maxwell` alone.
+    embedding="$(naming "$code" "$package_readers" "" marked)" || exit 1
+    built="$(built_from "$code_packages $embedding")" || exit 1
+    readers="$(naming "$code" "$package_readers")" || exit 1
+    packages="$(tested_with "$built" "$code_tests $readers")" || exit 1
+    maxwell="$every_package"
+    if [[ " $packages " == *" oxicrypt-maxwell "* ]]; then maxwell=true; fi
+
     embedding="$(naming "$changed" "$package_readers" "" marked)" || exit 1
     built="$(built_from "$changed_packages $embedding")" || exit 1
     readers="$(naming "$changed" "$package_readers")" || exit 1
@@ -492,15 +528,15 @@ emit() {
     # A file outside every package reaches no proof, no fuzz target and no Miri
     # part but those of `miri_readers`: under Miri's isolation a test cannot open
     # a file, and no test there looks at one compiled in.
-    readers="$(naming "$changed_inside" "$package_readers")" || exit 1
-    opening="$(naming "$changed" "$miri_readers")" || exit 1
-    miri="$changed_packages"
-    kani="$changed_packages"
-    fuzz="$changed_packages $changed_fuzz"
+    readers="$(naming "$code_inside" "$package_readers")" || exit 1
+    opening="$(naming "$code" "$miri_readers")" || exit 1
+    miri="$code_packages $code_tests $readers"
+    kani="$code_packages"
+    fuzz="$code_packages $changed_fuzz"
     if [ "$every_miri" = true ]; then miri=all; fi
     if [ "$every_kani" = true ]; then kani=all; fi
     if [ "$every_fuzz" = true ]; then fuzz=all; fi
-    miri="$(select_lines "$miri_scope" "$miri" "$changed_tests $readers")" || exit 1
+    miri="$(select_lines "$miri_scope" "$miri")" || exit 1
     kani="$(select_lines "$kani_scope" "$kani")" || exit 1
     fuzz="$(select_lines "$fuzz_scope" "$fuzz")" || exit 1
     for part in $opening; do
@@ -513,11 +549,7 @@ emit() {
     echo "fuzz=$fuzz"
     echo "packages=${packages:-none}"
     echo "tests=$(filter_of "$packages")"
-    if [[ "$packages" = all || " $packages " == *" oxicrypt-maxwell "* ]]; then
-        echo "maxwell=true"
-    else
-        echo "maxwell=false"
-    fi
+    echo "maxwell=$maxwell"
     if [[ " $jobs" == *" bindings "* ]]; then echo "bindings=true"; else echo "bindings=false"; fi
     echo "jobs=,${jobs// /,}"
     echo "reason=$1"
@@ -607,8 +639,23 @@ fuzz_file_re='^(fuzz_targets/([a-z0-9_]+)\.rs|run-([a-z0-9-]+)\.sh)$'
 # and by the jobs that run it.
 quiet_re='^(AGENTS|CHANGELOG|CLAUDE|CONTRIBUTING|ISA|ROADMAP|SECURITY)\.md$|^prd/[^/]+\.md$|^docs/.+\.md$|^docs/validation/acvp-demo-evidence\.json$|^docs/llm-api-manifest/coverage-baseline\.txt$|^rustfmt\.toml$|^playground/|^tools/(acvp-gen|doc-guard)/|^vendor/|^scripts/|^\.github/(workflows/[^/]+\.yml|probes/.+|PULL_REQUEST_TEMPLATE\.md)$'
 
+paths="$(wc -l <<<"$changed")"
+reason="computed from $paths changed path(s)"
+if [ -n "$lock_base" ] && [[ "$changed"$'\n' == *.rs$'\n'* ]]; then
+    if ! commented="$(comments_alone "$changed")"; then
+        # What it printed before it failed is no answer.
+        commented=""
+        reason="$reason, those of comments counted as code: they could not be told apart"
+    fi
+fi
+
+paths_read=0
 while IFS= read -r f; do
+    paths_read=$((paths_read + 1))
     [ -z "$f" ] && continue
+    more_than_comments=true
+    if [[ $'\n'"$commented"$'\n' == *$'\n'"$f"$'\n'* ]]; then more_than_comments=false; fi
+    if [ "$more_than_comments" = true ]; then code="$code$f"$'\n'; fi
     # Git quotes a name that holds a quote, a backslash or a control character,
     # and no pattern below would match it.
     if [[ "$f" == '"'* ]]; then
@@ -617,7 +664,7 @@ while IFS= read -r f; do
     if [[ "$f" =~ $fuzz_re ]]; then
         crate="${BASH_REMATCH[1]}"
         inside="${BASH_REMATCH[2]}"
-        if [[ "$inside" == *.md ]]; then continue; fi
+        if [[ "$inside" == *.md || "$more_than_comments" = false ]]; then continue; fi
         if [[ "$inside" =~ $fuzz_file_re ]]; then
             target="${BASH_REMATCH[2]}${BASH_REMATCH[3]//-/_}"
             if grep -q "^$target " <<<"$fuzz_scope"; then crate="$target"; fi
@@ -631,11 +678,13 @@ while IFS= read -r f; do
         if [[ "$inside" =~ $build_re ]]; then
             emit_everything "a package has a build configuration of its own"
         fi
-        changed_inside="$changed_inside$f"$'\n'
+        if [ "$more_than_comments" = true ]; then code_inside="$code_inside$f"$'\n'; fi
         if [[ "$inside" =~ $test_file_re ]]; then
             changed_tests="$changed_tests $package"
+            if [ "$more_than_comments" = true ]; then code_tests="$code_tests $package"; fi
         else
             changed_packages="$changed_packages $package"
+            if [ "$more_than_comments" = true ]; then code_packages="$code_packages $package"; fi
         fi
         continue
     fi
@@ -653,4 +702,10 @@ while IFS= read -r f; do
     emit_everything "no list says what reads $f"
 done <<<"$changed"
 
-emit "computed from $(wc -l <<<"$changed") changed path(s)"
+# Bash writes a long here-string to a temporary file. When it cannot, the loop
+# above does not run, and `paths` holds no number.
+if ! [ "$paths_read" -eq "$paths" ] 2>/dev/null; then
+    emit_everything "could not read every changed path"
+fi
+
+emit "$reason"

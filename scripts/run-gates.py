@@ -33,14 +33,15 @@ otherwise runs for the packages that changed since. What changed is told from th
 files, so it includes what an amended commit, or a rebase, brought in. The
 earlier pass counts only when its merge base is an ancestor of the present one,
 and under the same conditions: the gate's commands and the scripts they name,
-this script and `scripts/gate-scope.sh`, the environment it is given, the
-versions of the toolchains and programs, the files that git ignores, but for
-build output, and those outside the tree that a gate reads, the Security Policy
-among them. Otherwise, and with `--rerun`, the gate needs what changed since the
-merge base. A gate that changed something it could read did not pass, whatever
-its steps say, and no run passes when the files changed before its end. A gate
-that failed while the change did not need it is needed whole until it passes. The
-passes are in the git directory, and one run at a time may work with them.
+this script, `scripts/gate-scope.sh` and `scripts/comments-only.py`, which it
+calls, the environment the gate is given, the versions of the toolchains and
+programs, the files that git ignores, but for build output, and those outside the
+tree that a gate reads, the Security Policy among them. Otherwise, and with
+`--rerun`, the gate needs what changed since the merge base. A gate that changed
+something it could read did not pass, whatever its steps say, and no run passes
+when the files changed before its end. A gate that failed while the change did
+not need it is needed whole until it passes. The passes are in the git directory,
+and one run at a time may work with them.
 
 `--commit` runs the gates of the table `COMMIT`. Those of `FINAL` stay owed: the
 run without it, at the end of a build, runs each once, for everything since it
@@ -220,7 +221,8 @@ def between(earlier, later):
 def scope_of(paths, base=None):
     """What `scripts/gate-scope.sh` prints for the paths, or for no base. With
     `base`, the commit or the tree the paths differ from, it can tell which
-    entries of `Cargo.lock` changed."""
+    entries of `Cargo.lock` changed, and which Rust files changed in comments
+    alone."""
     script = os.path.join(ROOT, "scripts/gate-scope.sh")
     done = subprocess.run(
         [script] if paths is None else [script, "--paths", base or ""],
@@ -321,7 +323,7 @@ COMMIT = {
 }
 FINAL = {
     "fuzz": 360.8,  # the times its targets are given, which pass beside each other
-    "miri": 163.2,  # 103 of them estimated for `ecc` and `rsa`, from their processor time
+    "miri": 163.2,  # 103 of them estimated from processor time: `ecc_*` and `rsa`
     "kani": None,  # not a job of continuous integration
     "maxwell": None,  # one of its tests alone takes over 20
     "features": 7.8,
@@ -773,7 +775,7 @@ def seen_by(name, job, told):
 # The scripts that choose the gates and run them. Their text, and that of the
 # scripts a gate's steps name, is part of what the gate is: a pass that a weaker
 # one gave says nothing about the next.
-CHOOSERS = ("scripts/gate-scope.sh", "scripts/run-gates.py")
+CHOOSERS = ("scripts/comments-only.py", "scripts/gate-scope.sh", "scripts/run-gates.py")
 
 
 def conditions_of(told, workflow, job, matrix):
