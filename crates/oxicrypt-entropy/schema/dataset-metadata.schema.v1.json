@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://oxicrypt.dev/schema/dataset-metadata.schema.v1.json",
   "title": "oxicrypt-entropy raw-data dataset metadata",
-  "description": "Sidecar metadata accompanying every raw-data collection. Records the collection environment (no anonymous datasets), the MEASURED counter frequency (never nominal), the injected min-entropy claim and health configuration, the sample count, and every health-test trip annotation observed during unfiltered characterization capture. Validated by the purpose-built subset validator in src/raw.rs; this is a draft-07-shaped document, not validated by a general JSON-Schema engine.",
+  "description": "Sidecar metadata accompanying every raw-data collection. Records the collection environment (no anonymous datasets), the MEASURED counter frequency (never nominal), the injected min-entropy claim and health configuration, the sample count, and the health-test trip annotations of the capture (a streamed capture keeps the first 4096). Validated by the purpose-built subset validator in src/raw.rs; this is a draft-07-shaped document, not validated by a general JSON-Schema engine.",
   "type": "object",
   "required": [
     "schema_version",
@@ -40,7 +40,7 @@
       "minimum": 0
     },
     "alpha_exp": {
-      "description": "Health-test false-positive probability exponent a in alpha = 2^-a (20..=40).",
+      "description": "Exponent a of alpha = 2^-a, the parameter that generates the health tests' cutoffs (20..=40).",
       "type": "integer",
       "minimum": 20,
       "maximum": 40
@@ -56,7 +56,7 @@
       "minimum": 0
     },
     "cpu_model": {
-      "description": "CPU model string of the collection environment.",
+      "description": "CPU model string, as the source's metadata gives it. The collect tool puts oe:<oe-id> here.",
       "type": "string"
     },
     "os": {
@@ -68,7 +68,7 @@
       "type": "string"
     },
     "trips": {
-      "description": "Health-test trip annotations recorded during unfiltered characterization capture. Annotated, never dropped: no sample is removed from the emitted stream because of a trip.",
+      "description": "Health-test trip annotations recorded during the capture, at most one per sample. Annotated, never dropped: no sample is removed from the emitted stream because of a trip.",
       "type": "array",
       "items": {
         "type": "object",

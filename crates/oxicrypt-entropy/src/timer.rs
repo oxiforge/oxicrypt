@@ -4,9 +4,9 @@
 //! # Per-architecture defaults (design rationale)
 //!
 //! - **x86_64 → [`TimerSource::RawCounter`]**: the TSC is the
-//!   certificate-precedented path for CPU-jitter entropy sources and offers
-//!   sub-nanosecond effective resolution on current parts. The serialized
-//!   read itself lives in the readily auditable `oxicrypt-timer` crate.
+//!   certificate-precedented path for CPU-jitter entropy sources. The
+//!   serialized read itself lives in the readily auditable `oxicrypt-timer`
+//!   crate.
 //! - **aarch64 → [`TimerSource::OsNanoClock`]**: generic-timer counters
 //!   (`CNTVCT_EL0`) run at platform-defined frequencies that are often far
 //!   coarser than the nominal CPU clock (pre-ARMv8.6 parts commonly tick
@@ -15,7 +15,7 @@
 //!   remains admissible per operational environment **where measured
 //!   granularity is adequate** — the choice is data-driven, never assumed.
 //! - **[`TimerSource::InternalTimerThread`]** is reserved and
-//!   **unselectable in Phase 0**: construction returns a typed
+//!   **unselectable**: construction returns a typed
 //!   [`TimerError::Unsupported`]. No validation claim references it.
 //!
 //! # Measured, never assumed
@@ -57,8 +57,8 @@ use crate::source::TimerSource;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TimerError {
-    /// The requested timer source is reserved and unselectable in this
-    /// phase (`InternalTimerThread`).
+    /// The requested timer source is reserved and unselectable
+    /// (`InternalTimerThread`).
     Unsupported,
     /// The requested timer source was not compiled into this build
     /// (missing `raw-counter` / `std` feature).
@@ -149,11 +149,11 @@ pub struct AdequacyConfig {
     pub samples: u32,
     /// Number of workload rounds for the workload-signal measurement
     /// (default 256). Deliberately a separate, much smaller knob: each
-    /// round runs the source's full noise workload — roughly three orders
-    /// of magnitude costlier than a bare read — and the variety criterion
-    /// it feeds saturates its bounded distinct tracker (16) long before
-    /// 256 rounds. Restart-dataset collection constructs a fresh source
-    /// per round, so this knob multiplies directly into collection time.
+    /// round runs the source's full noise workload between two timer reads,
+    /// so it costs more than a bare read, and the distinct-delta tracker it
+    /// feeds holds at most 16 values. Restart-dataset collection constructs
+    /// a fresh source per round, so this knob multiplies directly into
+    /// collection time.
     pub workload_samples: u32,
     /// Maximum tolerated zero-delta fraction, in permille (default 900:
     /// a timer where more than 90% of consecutive reads are identical is
@@ -280,9 +280,9 @@ impl AdequacyReport {
     /// The signal judged here must be the *operational* one. A jitter source
     /// measures two distinct signals and must NOT hand bare back-to-back
     /// reads to this method: it applies [`Self::ensure_sound`] to the bare
-    /// reads (soundness is signal-independent) and this full check to its
-    /// workload deltas (the operational signal whose variety is the real
-    /// evidence).
+    /// reads and only [`Self::ensure_varied`] to its workload deltas (the
+    /// operational signal), where a backwards delta is recorded but does not
+    /// refuse construction.
     ///
     /// # Errors
     ///
@@ -304,8 +304,8 @@ impl AdequacyReport {
 /// Separates the adequacy bookkeeping from any particular sampling loop so a
 /// caller can drive it over *whichever* delta signal is operational: bare
 /// back-to-back reads ([`measure_adequacy`]) or the workload deltas of a
-/// jitter noise source. `record` classifies each delta exactly as the
-/// original single-loop `measure_adequacy` did; `finish` yields the report.
+/// jitter noise source. `record` classifies each delta; `finish` yields the
+/// report.
 pub struct AdequacyAccumulator {
     report: AdequacyReport,
     // Bounded distinct-positive-delta tracker (no_std, no alloc).
@@ -332,10 +332,10 @@ impl AdequacyAccumulator {
 
     /// Records one delta measurement.
     ///
-    /// Classification mirrors the per-read arms of [`measure_adequacy`]:
-    /// [`TimerError::Backwards`] is a monotonicity violation; `Ok(0)` or any
-    /// other [`TimerError`] is a zero delta; `Ok(d)` with `d > 0` updates the
-    /// minimum positive delta and the bounded distinct-value tracker.
+    /// Classification: [`TimerError::Backwards`] is a monotonicity violation;
+    /// `Ok(0)` or any other [`TimerError`] is a zero delta; `Ok(d)` with
+    /// `d > 0` updates the minimum positive delta and the bounded
+    /// distinct-value tracker.
     pub fn record(&mut self, delta: Result<u64, TimerError>) {
         match delta {
             Err(TimerError::Backwards) => {
@@ -431,7 +431,7 @@ impl PlatformTimer {
     /// # Errors
     ///
     /// - [`TimerError::Unsupported`] for `InternalTimerThread` (reserved,
-    ///   unselectable in Phase 0 — no validation claim references it).
+    ///   unselectable — no validation claim references it).
     /// - [`TimerError::Unavailable`] when the requested source is not
     ///   compiled into this build (`raw-counter` / `std` feature off).
     pub fn new(source: TimerSource) -> Result<Self, TimerError> {
@@ -591,7 +591,7 @@ mod tests {
         assert_eq!(TimerSource::default_for_target(), TimerSource::OsNanoClock);
     }
 
-    // ── Phase-0 unselectability (ISC-20) ─────────────────────────────
+    // ── Internal timer unselectability (ISC-20) ──────────────────────
 
     #[test]
     fn internal_timer_thread_is_unselectable() {

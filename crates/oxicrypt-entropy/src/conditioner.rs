@@ -67,11 +67,11 @@
 //! # Startup known-answer test
 //!
 //! [`Conditioner::startup_kat`] verifies the conditioning function against
-//! the FIPS 180-4 Appendix B.1 one-block example (SHA-256 of the
+//! NIST's published one-block SHA-256 example (SHA-256 of the
 //! three-byte message `"abc"`, vector transcribed from the workspace's
 //! CAVP-tested `oxicrypt-sha` KAT material). The pipeline runs this KAT
-//! before its startup health battery; a mismatch is a permanent refusal —
-//! the pipeline poisons and never emits output. There is no degraded mode.
+//! before its startup health battery.
+//! [`crate::pipeline::EntropyPipeline::run_startup`] says what a mismatch does.
 //!
 //! # Pre-operational hash construction
 //!
@@ -79,10 +79,8 @@
 //! the operational gate but refuses unless
 //! [`oxicrypt_module::require_self_test_started`] admits the call (in
 //! `Operational`, or in `SelfTest` on the thread running the power-up
-//! self-tests); a pipeline whose module refuses reports `EntropyError::Module`
-//! and is not poisoned.
-//! Integrity assurance comes from the startup KAT above, which exercises
-//! exactly the construction used for conditioning.
+//! self-tests). Integrity assurance comes from the startup KAT above, which
+//! exercises exactly the construction used for conditioning.
 
 use crate::h::{H_STEPS_PER_BIT, MinEntropy};
 use crate::sp800_90b::{
@@ -93,10 +91,10 @@ use oxicrypt_sha::Sha256;
 /// Length of one conditioned output block in bytes (SHA-256 digest size).
 pub const CONDITIONED_BLOCK_LEN: usize = 32;
 
-/// FIPS 180-4 Appendix B.1 one-block example message.
+/// Message of NIST's one-block SHA-256 example.
 const KAT_MESSAGE: &[u8] = b"abc";
 
-/// FIPS 180-4 Appendix B.1 expected digest of [`KAT_MESSAGE`]
+/// Expected SHA-256 digest of [`KAT_MESSAGE`]
 /// (transcribed from `oxicrypt-sha`'s CAVP-tested KAT material).
 const KAT_EXPECTED: [u8; CONDITIONED_BLOCK_LEN] = [
     0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, //
@@ -145,7 +143,7 @@ impl Conditioner {
         self.samples_per_block
     }
 
-    /// Runs the startup known-answer test against the shipped FIPS 180-4
+    /// Runs the startup known-answer test against the shipped SHA-256
     /// vector. `Ok(false)` means the conditioning function is broken and
     /// the pipeline must refuse to operate.
     ///
@@ -160,8 +158,8 @@ impl Conditioner {
         Self::kat_against(&KAT_EXPECTED)
     }
 
-    /// KAT core, parameterized on the expected digest so tests can prove
-    /// that a corrupted vector causes refusal.
+    /// KAT core, parameterized on the expected digest so a test can show
+    /// that a corrupted vector is reported as a mismatch.
     fn kat_against(expected: &[u8; CONDITIONED_BLOCK_LEN]) -> Result<bool, oxicrypt_module::Error> {
         let mut hasher = Sha256::new_internal()?;
         hasher.update(KAT_MESSAGE);

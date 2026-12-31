@@ -67,9 +67,9 @@ impl SourceSpec {
 /// Timer/counter a jitter-class noise source reads.
 ///
 /// This is the configuration *vocabulary* only — per-architecture
-/// defaults, the startup timer-adequacy self-check, and the Phase-0
-/// unselectability of [`TimerSource::InternalTimerThread`] are enforced
-/// by the timer layer, not here. The enum is deliberately exhaustive:
+/// defaults, the startup timer-adequacy self-check, and the refusal of
+/// [`TimerSource::InternalTimerThread`], which is not implemented, are
+/// enforced by the timer layer, not here. The enum is deliberately exhaustive:
 /// the three variants are the designed set, and exhaustive matches in
 /// health and collection code surface every affected site if the set
 /// ever changes.
@@ -79,8 +79,8 @@ pub enum TimerSource {
     RawCounter,
     /// OS-provided nanosecond clock.
     OsNanoClock,
-    /// Internal timer thread — reserved; unimplemented and unselectable
-    /// in Phase 0.
+    /// Internal timer thread: reserved, not implemented, and refused by the
+    /// timer layer.
     InternalTimerThread,
 }
 

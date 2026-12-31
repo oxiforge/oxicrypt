@@ -18,13 +18,12 @@
 //!
 //! # Owning, not borrowing
 //!
-//! [`crate::rand_core_compat::EntropyRng`] **owns** its [`crate::pipeline::EntropyPipeline`]. The `rand_core` blanket
-//! impl `impl<R: RngCore> TryRngCore for R` deliberately does *not* cover
-//! `&mut R`, so a borrowing adapter could not satisfy generic bounds like
-//! `R: TryRngCore` taken by value anyway; an owning newtype is the
-//! idiomatic, friction-free shape (it can be moved into `rand` combinators
-//! that take `R: TryRngCore`). Callers retain full control of the wrapped
-//! pipeline through [`crate::rand_core_compat::EntropyRng::pipeline`], [`crate::rand_core_compat::EntropyRng::pipeline_mut`],
+//! [`crate::rand_core_compat::EntropyRng`] **owns** its [`crate::pipeline::EntropyPipeline`],
+//! so it can be moved into `rand` combinators that take `R: TryRngCore` by
+//! value. `&mut EntropyRng` does not implement `TryRngCore`: `rand_core`
+//! covers `&mut R` only when `R` is an infallible `RngCore`.
+//! Callers retain full control of the wrapped pipeline through
+//! [`crate::rand_core_compat::EntropyRng::pipeline`], [`crate::rand_core_compat::EntropyRng::pipeline_mut`],
 //! and [`crate::rand_core_compat::EntropyRng::into_inner`] — including running startup, which the
 //! shim never does implicitly.
 //!
@@ -34,7 +33,8 @@
 //! [`crate::pipeline::EntropyPipeline::conditioned_block`] (the sole vetted output path).
 //! Bytes are consumed in 32-byte conditioned blocks; the unused tail of the
 //! last block fetched is buffered inside [`crate::rand_core_compat::EntropyRng`] and spent before any
-//! new block is drawn, so no conditioned output is ever wasted.
+//! new block is drawn. The tail is zeroized and discarded when a fill fails
+//! and when the generator is dropped or unwrapped.
 //! `try_next_u32` / `try_next_u64` read 4 / 8 bytes via the same byte path
 //! and assemble them **little-endian**.
 
@@ -161,7 +161,7 @@ impl<S: NoiseSource> EntropyRng<S> {
     ///
     /// Driven byte-by-byte over a destination iterator with slice `get`
     /// accessors and saturating arithmetic so the body carries no
-    /// panicking index/slice or overflowing op (the crate forbids both).
+    /// panicking index/slice or overflowing op.
     fn fill(&mut self, dst: &mut [u8]) -> Result<(), EntropyError> {
         if let Err(e) = oxicrypt_module::require_self_test_started() {
             self.discard_block();
@@ -184,9 +184,9 @@ impl<S: NoiseSource> EntropyRng<S> {
                 self.block.0 = self.pipeline.conditioned_block()?;
                 self.pos = 0;
             }
-            // `pos < CONDITIONED_BLOCK_LEN` holds here, so `get` is `Some`;
-            // the `unreachable_*` fallback keeps the path panic-free for the
-            // restriction lints without an `expect`/`unwrap`.
+            // `pos < CONDITIONED_BLOCK_LEN` holds here, so `get` is `Some` and
+            // the `0` fallback is never used; it stands in for an
+            // `expect`/`unwrap`, which the restriction lints refuse.
             *out = self.block.0.get(self.pos).copied().unwrap_or(0);
             self.pos = self.pos.saturating_add(1);
             if self.pos >= CONDITIONED_BLOCK_LEN {
@@ -322,12 +322,13 @@ mod tests {
     }
 
     // (a) try_fill_bytes of several lengths returns Ok after startup and
-    //     fills exactly the requested length (including spanning blocks).
+    //     writes nothing past the requested length (including spanning
+    //     blocks).
     #[test]
     fn fill_bytes_various_lengths_fill_exactly() {
         crate::test_support::start_module();
         // Fixed 128-byte backing array (no alloc; no_std-test friendly); the
-        // guard byte just past `len` proves the write extent is exact.
+        // guard byte just past `len` shows that nothing is written beyond it.
         for &len in &[0usize, 1, 31, 32, 33, 100] {
             let mut rng = started_rng();
             let mut backing = [0xEEu8; 128];

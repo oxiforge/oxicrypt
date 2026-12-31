@@ -43,15 +43,16 @@ use crate::sp800_90b::{
 /// **α is the probability that a healthy source producing exactly its claimed
 /// min-entropy H trips the test — it is not the observed false-positive rate.**
 /// The distinction is load-bearing and is the one the Security Policy draws:
-/// because the claimed H is deliberately conservative relative to the assessed
-/// min-entropy, the operational false-positive rate is far below α. Describing
+/// a source with more min-entropy than its claimed H trips the test at a rate
+/// below α (SP 800-90B §4, footnote 5: a low entropy claim reduces the false
+/// positive rates). Describing
 /// α here as simply a false-positive probability would assert the reading the
 /// policy explicitly rules out, which is why `doc-guard` asserts both surfaces
 /// carry this distinction.
 ///
 /// The default is 2⁻³⁰, following the dominant certified jitter-entropy
-/// lineage (jent v3.7.0 §6.1.37/§6.1.44, design digest of 2026-06-12)
-/// rather than the spec's illustrative 2⁻²⁰.
+/// lineage (jent v3.7.0 §6.1.37/§6.1.44) rather than the spec's
+/// illustrative 2⁻²⁰.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Alpha {
     exp: u32,
@@ -125,8 +126,8 @@ pub struct RepetitionCountTest {
 }
 
 impl RepetitionCountTest {
-    /// Creates the test for an injected claim `h` at false-positive
-    /// probability `alpha`. Returns `None` for a zero claim (the cutoff
+    /// Creates the test for an injected claim `h` at cutoff-generating
+    /// parameter `alpha`. Returns `None` for a zero claim (the cutoff
     /// formula requires H > 0).
     #[must_use]
     pub fn new(h: MinEntropy, alpha: Alpha) -> Option<Self> {
@@ -445,7 +446,7 @@ mod tests {
 
     #[test]
     fn apt_default_alpha_now_table_covered() {
-        // The α = 2⁻³⁰ default is now table-covered (generated grid landed).
+        // The α = 2⁻³⁰ default is covered by the generated table.
         // Binary H = 1 → 609; non-binary H = 1 → 325 (the jent cross-check).
         let t =
             AdaptiveProportionTest::new(MinEntropy::from_bits(1), true, Alpha::DEFAULT).unwrap();

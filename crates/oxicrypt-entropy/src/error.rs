@@ -36,9 +36,9 @@ pub enum EntropyError {
     /// completion, or any call after permanent poisoning.
     NotReady,
     /// The startup conditioning known-answer test failed: the conditioning
-    /// function did not reproduce its shipped FIPS 180-4 vector. The
-    /// pipeline is permanently poisoned — refusal, never degraded
-    /// operation.
+    /// function did not reproduce its shipped SHA-256 vector (the digest of
+    /// `"abc"`). The pipeline is permanently poisoned — refusal, never
+    /// degraded operation.
     ConditionerKat,
     /// A streaming raw-data collection failed to write to its output sink.
     ///

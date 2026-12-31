@@ -1692,14 +1692,14 @@ types:
   - name: TimerSource
     module: oxicrypt-entropy
     kind: enum
-    description: Timer/counter a jitter-class noise source reads; configuration vocabulary only, with per-arch defaults and Phase-0 unselectability enforced by the timer layer.
+    description: Timer/counter a jitter-class noise source reads; configuration vocabulary only, with per-arch defaults and the refusal of InternalTimerThread enforced by the timer layer.
     variants:
       - name: RawCounter
         description: Raw CPU cycle counter (TSC on x86_64, CNTVCT on aarch64).
       - name: OsNanoClock
         description: OS-provided nanosecond clock.
       - name: InternalTimerThread
-        description: Reserved — unimplemented and unselectable in Phase 0.
+        description: Reserved; not implemented, and refused by the timer layer.
 
   - name: SourceMetadata
     module: oxicrypt-entropy
@@ -1746,7 +1746,7 @@ types:
     description: "Typed timer-layer errors (non-exhaustive): Unsupported, Unavailable, Backwards, Inadequate { reason, report }, Module."
     variants:
       - name: Unsupported
-        description: Reserved timer source, unselectable this phase.
+        description: Reserved timer source, unselectable.
       - name: Unavailable
         description: Timer source not compiled into this build.
       - name: Backwards
@@ -1807,7 +1807,7 @@ types:
   - name: Alpha
     module: oxicrypt-entropy
     kind: struct
-    description: Health-test false-positive probability, restricted to alpha = 2^-a with a in 20..=40 (90B 4.3); default is 2^-30.
+    description: Cutoff-generating parameter of the health tests, restricted to alpha = 2^-a with a in 20..=40 (90B 4.3); default is 2^-30.
 
   - name: HealthTest
     module: oxicrypt-entropy
@@ -10310,7 +10310,7 @@ functions:
 
   - name: measure_adequacy
     module: oxicrypt-entropy
-    description: Bare-read adequacy measurement over config.samples consecutive reads (zero-delta fraction, min positive delta, distinct-delta variety, backwards violations); refusal policy lives on AdequacyReport (ensure_sound for bare reads; ensure_adequate on the operational workload-measured signal).
+    description: Bare-read adequacy measurement over config.samples consecutive reads (zero-delta fraction, min positive delta, distinct-delta variety, backwards violations); refusal policy lives on AdequacyReport (ensure_sound for bare reads; ensure_varied for the jitter source's workload deltas).
     signature: "pub fn measure_adequacy<T: TimerRead>(timer: &mut T, config: &AdequacyConfig) -> AdequacyReport"
     parameters:
       - name: timer
@@ -10333,7 +10333,7 @@ functions:
 
   - name: collection::run
     module: oxicrypt-entropy
-    description: Entry point of the off-boundary collect binary (default-off collection feature); writes SP 800-90B raw and restart datasets under a versioned per-OE layout with a sha256 manifest, resumable via a content-hash checkpoint.
+    description: Entry point of the off-boundary collect binary (default-off collection feature); writes SP 800-90B raw and restart datasets under a per-environment directory layout with versioned metadata sidecars and a sha256 manifest, resumable via a content-hash checkpoint.
     signature: "pub fn run<W: Write>(args: &[String], out: &mut W) -> Result<(), CollectionError>"
     parameters:
       - name: args

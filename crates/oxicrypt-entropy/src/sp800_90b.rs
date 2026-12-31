@@ -18,8 +18,9 @@
 //!   Transcribed here: the full-entropy input margin (§3.2.2.2, anchored on
 //!   §2.6 item 11).
 //!
-//! Per the workspace spec-constants doctrine, no other module may restate a
-//! 90B numeric: spec revision is a one-module change.
+//! No other module of this crate defines an SP 800-90B value of its own outside
+//! its tests, so a revision of the specification changes the values here alone
+//! (ISC-57).
 //!
 //! # Exactness
 //!
@@ -196,8 +197,8 @@ pub const APT_TABLE2_NON_BINARY: [AptTable2Row; 5] = [
 // ─── §4.4.2 APT cutoffs at α = 2⁻³⁰ (the ratified default) ───────────────────
 
 /// α-exponent of the [`APT_ALPHA30_BINARY`] / [`APT_ALPHA30_NON_BINARY`]
-/// tables: α = 2⁻³⁰, the workspace's ratified default false-positive
-/// probability (jent v3.7.0 cert-lineage precedent; see
+/// tables: α = 2⁻³⁰, the workspace's ratified default cutoff-generating
+/// parameter (jent v3.7.0 cert-lineage precedent; see
 /// [`crate::health::Alpha::DEFAULT`]).
 ///
 /// # Provenance — generated, not from a published table
@@ -210,7 +211,7 @@ pub const APT_TABLE2_NON_BINARY: [AptTable2Row; 5] = [
 /// `C = 1 + qbinom(1 − α, W, 2⁻ᴴ)` with the binomial CDF evaluated via the
 /// regularized incomplete beta function (the same method R's `qbinom` uses).
 ///
-/// That generator is validated to reproduce **all 11** SP 800-90B Table 2
+/// That generator is tested to reproduce **all 10** SP 800-90B Table 2
 /// reference points exactly (α = 2⁻²⁰) plus the jent cross-check
 /// `W = 512, H = 1, α = 2⁻³⁰ → 325`. The single α = 2⁻³⁰ point with an
 /// external reference — non-binary `H = 1 → 325` — appears in
@@ -283,21 +284,19 @@ pub const VETTED_SHA256_NW_BITS: u32 = 256;
 /// For SHA-256: 256 bits.
 pub const VETTED_SHA256_NOUT_BITS: u32 = 256;
 
-// ─── ESV raw-data wire format (NOT an SP 800-90B constant) ───────────────────
+// ─── Raw-data file size (SP 800-90B §3.1.1 minimum, ESV file convention) ────
 
 /// Number of samples in one raw-data file submitted to the Entropy Source
 /// Validation (ESV) demo server: exactly 1,000,000.
 ///
-/// # Provenance — ESV submission convention, NOT a 90B clause
+/// # Provenance: the SP 800-90B minimum and the ESV file convention
 ///
-/// This is **not** an SP 800-90B or 90C specification numeric. It is the
-/// ESV data-file convention: each uploaded data file carries exactly
-/// 1,000,000 byte-padded samples (one byte per sample, effective width
-/// ≤ min(bitsPerSample, 8)). Recorded from the ESV protocol digest of
-/// 2026-06-12 (`esvp-protocol-digest-2026-06-12.md`), itself drawn from
-/// the ESV reference client. It lives in this module only so the wire
-/// format has one cited home alongside the spec constants; it carries no
-/// 90B/90C clause and must never be cited as one.
+/// SP 800-90B §3.1.1 item 1 requires a sequential raw dataset of at least
+/// 1,000,000 samples. That a file holds **exactly** that many, one byte per
+/// sample (effective width ≤ min(bitsPerSample, 8)), is the ESV data-file
+/// convention, taken from the ESV reference client, and not a requirement
+/// of SP 800-90B. It lives in this module so that the file size has one
+/// cited home beside the specification's constants.
 pub const RAW_DATA_SAMPLE_COUNT: u32 = 1_000_000;
 
 // ─── SP 800-90C §3.2.2.2 — Full-Entropy Input Margin ────────────────────────

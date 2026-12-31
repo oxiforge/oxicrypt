@@ -95,10 +95,11 @@ pub mod rand_core_compat;
 ///
 /// This module exists ONLY to back the off-boundary `collect` binary: it
 /// drives [`crate::raw`]'s crate-private collector to write SP 800-90B
-/// raw + restart datasets to disk under a versioned layout with a sha256
-/// manifest, resumable via a content-hash session checkpoint. It is gated
-/// behind the `collection` feature so the default build graph, the library's
-/// validation-target surface, and its rustdoc carry **none** of the tooling — and
+/// raw + restart datasets to disk under a per-environment directory layout
+/// with versioned metadata sidecars and a sha256 manifest, resumable via a
+/// content-hash session checkpoint. It is gated behind the `collection`
+/// feature so the default build graph, the library's validation-target
+/// surface, and its rustdoc carry **none** of the tooling — and
 /// `RawCollector` itself remains crate-private (this module reaches it
 /// in-crate; it is never re-exported). The single public entry point is
 /// [`collection::run`], which the thin `collect` binary calls.
@@ -120,8 +121,9 @@ pub(crate) mod test_support {
     }];
 
     /// Brings the module out of `PowerOff` so that a test can call the
-    /// `*_internal` functions, which refuse until the self-tests have
-    /// started. A second call in the same process is a no-op.
+    /// `*_internal` functions, which refuse unless the module is
+    /// operational or the caller is the thread running the self-tests. A
+    /// second call in the same process changes nothing.
     pub(crate) fn start_module() {
         let _ = initialize_with_tests(UNSIGNED_TEST_BINARY, &[]);
         assert_eq!(require_self_test_started(), Ok(()));

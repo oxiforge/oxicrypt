@@ -31,8 +31,7 @@ impl MinEntropy {
     /// Constructs from a whole number of bits per sample (exact).
     #[must_use]
     pub const fn from_bits(bits: u8) -> Self {
-        // Cannot saturate: 255 * 256 < u32::MAX. Saturating form keeps the
-        // no-overflow argument compiler-checked.
+        // Exact: 255 * 256 < u32::MAX, so the product never saturates.
         Self((bits as u32).saturating_mul(H_STEPS_PER_BIT))
     }
 

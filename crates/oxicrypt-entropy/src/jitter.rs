@@ -16,25 +16,26 @@
 //! 1. read `t0`;
 //! 2. run the workload — a SHA-256 hash chain over internal state (the
 //!    workspace's own `oxicrypt-sha`) followed by a data-dependent walk
-//!    over an 8 KiB memory buffer, all routed through
+//!    over an 8 KiB memory buffer. The hash inputs, the digests and the
+//!    steered part of the walk are routed through
 //!    [`core::hint::black_box`];
 //! 3. read `t1`; the width-masked wrapping delta is the raw measurement.
 //!
 //! The black_box discipline exists because **compiler optimization can
 //! destroy the noise source**: a workload the optimizer can elide or
-//! precompute produces deltas that measure nothing. A release-build guard
-//! test asserts that delta variance persists.
+//! precompute produces deltas that measure nothing. A test, which CI also
+//! runs in a release build, constructs the source over the live raw counter
+//! and checks that its workload deltas take at least 4 distinct values.
 //!
 //! # Per-round variable work (steered from the measured deltas)
 //!
 //! The amount of work per round is **not fixed**: the hash-chain iteration
 //! count and the walk-touch count are derived each round from the **last
 //! measured delta** (the steer value; the bounds derive at run time from a
-//! `black_box`-routed value, and the stage-2 adequacy gate structurally
-//! backstops the best-effort hint). A fixed-length workload
-//! quantizes to a handful of durations on quiet fast hardware — the low
-//! nibble then repeats in long runs and the RCT correctly refuses a
-//! perfectly healthy platform (the design-lineage precedent varies
+//! `black_box`-routed value, a best-effort hint to the compiler). A
+//! fixed-length workload quantizes to a handful of durations on quiet fast
+//! hardware — the low nibble then repeats in long runs and the RCT correctly
+//! refuses a perfectly healthy platform (the design-lineage precedent varies
 //! per-round work for exactly this reason). Varying the work widens the
 //! duration distribution so the timer's quantization no longer collapses
 //! the symbols; the entropy still resides solely in the execution-time
@@ -65,12 +66,9 @@
 //!   over data collected under this exact workload, never assumed. Two
 //!   cases are named explicitly so the boundary of the argument is
 //!   honest: (a) a hypothetical fully deterministic platform with an
-//!   exact work-proportional cycle counter now *constructs* — the steer
-//!   feedback walks a bounded-state deterministic orbit wide enough to
-//!   pass the variety gate — where the old fixed-length workload happened
-//!   to refuse it (constant delta). That refusal was an accident of the
-//!   same property that false-refused healthy quiet hardware; the trade
-//!   is deliberate, and such a platform is exactly what the offline
+//!   exact work-proportional cycle counter can construct — the steer
+//!   feedback walks a bounded-state deterministic orbit that can be wide
+//!   enough to pass the variety gate. Such a platform is what the offline
 //!   assessment exists to catch. (b) The digest steers the walk
 //!   *addresses* (the data-dependence that prevents precomputation), so
 //!   on a deterministic platform digest evolution can modulate duration
@@ -92,9 +90,7 @@
 //! lineage. The extraction neither conceals failures from the health
 //! tests nor obscures the raw statistics: the continuous health tests,
 //! the entropy claim, and the raw-data files all operate on **exactly
-//! these extracted symbols** — one symbol stream end to end. The formal
-//! entropy-assessment-report section restates this justification when the
-//! evidence package is assembled.
+//! these extracted symbols** — one symbol stream end to end.
 //!
 //! # Claim ceiling
 //!
@@ -128,21 +124,16 @@
 //!    discard-and-remeasure (below) — recorded in the report, never a
 //!    construction refusal.
 //!
-//! This is the standing guarantor of measurement integrity across compiler
-//! versions and targets, and the compiler-elision guard is now
-//! *structurally* true: if a future toolchain elides or precomputes the
-//! workload despite the black_box routing, the workload deltas collapse
-//! toward the bare-read profile and the stage-2 check refuses construction
-//! with `TooUniform`, carrying the measured report. (The timer reads themselves are
+//! The stage-2 check refuses construction with `TooUniform`, carrying the
+//! measured report, whenever the workload deltas take fewer distinct positive
+//! values than the configured bound. (The timer reads themselves are
 //! hardware-serialized in `oxicrypt-timer` — LFENCE+RDTSC / ISB+MRS — so
 //! CPU reordering cannot retire the second read early.)
 //!
 //! # Known, accepted property
 //!
-//! Backwards deltas are discarded and remeasured (bounded), a mild
-//! forward-only selection on the delta stream. Under the 1-of-4-bit
-//! conservative credit this bias is negligible; it is recorded here so it
-//! is a documented design property, not a discovered one.
+//! Backwards deltas are discarded and remeasured (bounded), so the emitted
+//! stream is a selection: it holds no symbol of a backwards delta.
 
 use crate::h::MinEntropy;
 use crate::source::{
@@ -153,8 +144,8 @@ use crate::timer::{
     wrapping_delta,
 };
 
-/// Size of the data-dependent memory-walk buffer (8 KiB — larger than a
-/// typical L1 line-fill comfort zone, an engineering default).
+/// Size of the data-dependent memory-walk buffer (8 KiB, an engineering
+/// default).
 const WALK_BUF_LEN: usize = 8192;
 
 /// Minimum steered counter-walk touches per workload round (engineering
@@ -239,8 +230,7 @@ impl<'m, T: TimerRead> JitterSource<'m, T> {
     /// [`TimerError::Inadequate`] (typed reason plus the measured
     /// [`AdequacyReport`]) when either stage refuses: the bare reads are
     /// unsound (non-monotonic / too coarse), or the operational
-    /// workload-delta signal lacks variety (too uniform) — the latter also
-    /// being the structural compiler-elision guard.
+    /// workload-delta signal lacks variety (too uniform).
     ///
     /// [`TimerError::Module`] when the module refuses the workload's
     /// SHA-256: [`oxicrypt_module::require_self_test_started`] admits the
@@ -255,7 +245,7 @@ impl<'m, T: TimerRead> JitterSource<'m, T> {
         // reads establish monotonicity and effective granularity; their
         // near-constant spacing on quiet hardware is not operational variety,
         // so only the soundness half applies here (no TooUniform on bare
-        // reads — the false-refusal this design fixes).
+        // reads, where it can refuse a sound timer).
         let bare = measure_adequacy(&mut timer, &config.adequacy);
         bare.ensure_sound(&config.adequacy)?;
         let mut source = Self {
@@ -278,8 +268,7 @@ impl<'m, T: TimerRead> JitterSource<'m, T> {
         // transient the operational sample() path tolerates by
         // discard-and-remeasure (see "Known, accepted property") — it is
         // recorded in the report as evidence but must not refuse
-        // construction. An elided workload collapses this signal's variety
-        // to the bare-read profile and TooUniform refuses construction.
+        // construction.
         let workload_report = source.measure_workload_adequacy()?;
         workload_report.ensure_varied(&source.config.adequacy)?;
         source.adequacy = workload_report;
@@ -292,10 +281,7 @@ impl<'m, T: TimerRead> JitterSource<'m, T> {
     /// full workload, and restart-dataset collection reconstructs a source
     /// per round, so this cost multiplies into collection time).
     ///
-    /// Unlike bare back-to-back reads, an elided or precomputed workload
-    /// collapses these deltas toward the bare-read profile, so the variety
-    /// gate on this report structurally catches optimizer damage at
-    /// construction. A backwards [`measure_once`](Self::measure_once) delta
+    /// A backwards [`measure_once`](Self::measure_once) delta
     /// is recorded in the report as a monotonicity violation (evidence),
     /// but stage 2 does not gate on it — see the construction comment. A
     /// refusal from the module ends the measurement with
@@ -317,9 +303,7 @@ impl<'m, T: TimerRead> JitterSource<'m, T> {
 
     /// The workload-signal adequacy report (the operational evidence): the
     /// delta distribution measured across the noise workload at
-    /// construction. This is the report the source's entropy rests on and
-    /// the one recorded into dataset metadata and the noise-source
-    /// description.
+    /// construction. This is the report on the signal the source emits.
     #[must_use]
     pub const fn adequacy(&self) -> &AdequacyReport {
         &self.adequacy
@@ -338,11 +322,11 @@ impl<'m, T: TimerRead> JitterSource<'m, T> {
     /// state, then a data-dependent memory walk with a steer-length touch
     /// count. Inputs, outputs, and the steer value are routed through
     /// `black_box`; the loop bounds are derived at run time from that
-    /// black-boxed value, so the optimizer cannot constant-fold them (the
-    /// stage-2 adequacy gate remains the structural guarantor — `black_box`
-    /// is best-effort by contract). Per-round work amounts derive from the
-    /// last measured delta — see "Per-round variable work" in the module
-    /// docs for why the steer is deltas-only and how that fails closed.
+    /// black-boxed value, so that the optimizer does not constant-fold them
+    /// (`black_box` is best-effort by its documentation). Per-round work
+    /// amounts derive from the last measured delta — see "Per-round variable
+    /// work" in the module docs for why the steer is deltas-only and how that
+    /// fails closed.
     fn workload(&mut self, started: &oxicrypt_module::SelfTestStarted) {
         use oxicrypt_sha::Sha256;
         // XOR-fold the full delta into the steered bits: on counters whose
@@ -382,8 +366,8 @@ impl<'m, T: TimerRead> JitterSource<'m, T> {
             }
         }
         // Steered counter walk: always at least WALK_TOUCHES_BASE touches on
-        // top of the digest-addressed walk above (preserving the old fixed
-        // design's total-work floor), plus the steer-derived extra.
+        // top of the digest-addressed walk above, plus the steer-derived
+        // extra.
         let touches = WALK_TOUCHES_BASE.saturating_add(extra_touches);
         for t in 0..touches {
             idx = (idx.wrapping_mul(193).wrapping_add(t)) % WALK_BUF_LEN;
@@ -753,7 +737,7 @@ mod tests {
     #[test]
     fn debug_never_exposes_buffers() {
         crate::test_support::start_module();
-        // ISC-53 posture: Debug shows identity, never sample-bearing state.
+        // ISC-53: Debug names the type and does not print the initial state fill.
         let src = JitterSource::new(VariedTimer { n: 0, v: 0 }, cfg()).unwrap();
         let s = debug_to_buf(&src);
         assert!(s.contains("JitterSource"));
@@ -790,9 +774,10 @@ mod tests {
         }
     }
 
-    /// ISC-114 guard: delta variance persists through the real workload —
-    /// meaningful under --release where the optimizer would hollow an
-    /// unprotected workload. Runs against the live raw counter.
+    /// ISC-114: the source constructs over the live raw counter, and its
+    /// workload deltas take at least 4 distinct values. CI also runs this test
+    /// in a release build, which optimizes this crate; the debug profile does
+    /// not.
     #[cfg(feature = "raw-counter")]
     #[test]
     fn release_guard_delta_variance_persists() {

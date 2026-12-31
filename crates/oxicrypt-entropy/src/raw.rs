@@ -15,8 +15,9 @@
 //!
 //! - **Characterization** ([`CollectionPosture::Characterization`]): the
 //!   noise stream is emitted UNFILTERED after startup gating. The live RCT/APT
-//!   battery runs *alongside* collection and records every trip into the
-//!   dataset metadata, but **no sample is ever silently dropped, filtered, or
+//!   battery runs *alongside* collection and annotates trips in the
+//!   dataset metadata (at most one per sample, and a streamed capture keeps the
+//!   first 4096), but **no sample is ever silently dropped, filtered, or
 //!   window-stitched** — the emitted stream is the true, complete noise
 //!   stream. The verdict is always
 //!   [`CertVerdict::ValidForCharacterization`]. (This is the deliberate
@@ -51,21 +52,17 @@
 //!
 //! # std gating
 //!
-//! The collector's struct, sample/health hot path, and startup gating are
-//! `no_std`. Metadata accumulation (the trip [`alloc::vec::Vec`]), the metadata
-//! document, its JSON serializer, and the schema validator are `std`-only
-//! surfaces and are gated behind the `std` feature so `cargo check
+//! The collector's struct, its constructor and startup gating are `no_std`.
+//! Sample emission after startup, the characterization health pass, the
+//! metadata document with its trip list, the JSON serializer and the schema
+//! validator are gated behind the `std` feature, so `cargo check
 //! --no-default-features` still builds the core.
 
-// The crate-private `RawCollector`, its `no_std` core, and the std collection
-// surface (metadata + JSON serializer + schema validator) are exercised by the
-// in-crate tests and, from the next milestone, by the default-off `collection`
-// binary that will own the runbook-facing entry point. Until that binary lands,
-// the only non-test consumer does not yet exist, so these items read as dead
-// code in any non-`test` build. Suppress the dead-code lint ONLY when not under
-// test — the test target uses every item, so a genuine dead-code regression in
-// the tested surface is still caught; this allow simply tolerates the
-// not-yet-wired-up bin consumer for one milestone.
+// Outside the tests the only caller of this module is `crate::collection`,
+// behind the default-off `collection` feature, and some items (the in-memory
+// `collect` and the schema validator) are used by tests alone. Builds other
+// than the test target would report them as dead code. The lint stays on for
+// the test target, so code that nothing uses is still reported there.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use crate::error::EntropyError;
@@ -260,8 +257,8 @@ impl CharacterizationHealth {
 /// conditioner and exposes no block-emission method. This compile-time
 /// exclusion is the raw/conditioned disjointness guarantee.
 ///
-/// Crate-private: the public collection binary (added later behind a default-off
-/// feature) constructs it; it is not part of the crate's public API.
+/// Crate-private: `crate::collection`, behind the default-off `collection`
+/// feature, constructs it; it is not part of the crate's public API.
 pub(crate) struct RawCollector<S: NoiseSource> {
     source: S,
     claimed_h: MinEntropy,
@@ -490,9 +487,9 @@ mod std_collection {
     /// Records the collection environment (no anonymous datasets), the
     /// **measured** counter frequency (never the nominal
     /// [`crate::source::SourceMetadata::counter_frequency_hz`]), the injected
-    /// claim and health configuration, the sample count, and every health-test
-    /// trip annotation. The struct holds only metadata (no sample bytes) so it
-    /// safely derives [`Debug`].
+    /// claim and health configuration, the sample count, and the health-test
+    /// trip annotations (a streamed capture keeps the first 4096). The struct
+    /// holds only metadata (no sample bytes) so it safely derives [`Debug`].
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(crate) struct DatasetMetadata {
         /// Schema version (this document is version 1).
@@ -503,14 +500,16 @@ mod std_collection {
         pub sample_width_bits: u8,
         /// Injected min-entropy claim per sample, in 1/256-bit steps.
         pub claimed_h_steps: u32,
-        /// Health-test false-positive exponent a in alpha = 2^-a.
+        /// Exponent a of the health tests' cutoff-generating parameter
+        /// alpha = 2^-a.
         pub alpha_exp: u32,
         /// Timer/counter the source read (or `None`).
         pub timer_source: Option<TimerSource>,
         /// MEASURED counter frequency in Hz — never the nominal value. `None`
         /// when no measurement was taken.
         pub measured_counter_frequency_hz: Option<u64>,
-        /// CPU model string of the collection environment.
+        /// CPU model string, as the source's metadata gives it. The `collect`
+        /// tool puts `oe:<oe-id>` here.
         pub cpu_model: String,
         /// Operating system of the collection environment.
         pub os: String,
@@ -753,13 +752,13 @@ mod std_collection {
         /// buffer is **zeroized** between flushes so no growing sample buffer
         /// ever exists. Only the metadata (environment + the bounded trip
         /// list) and the running verdict are retained to the end. The byte
-        /// stream written to `sink` is identical to [`Self::collect`]'s
-        /// `samples()` for the same source and count (one byte per sample,
-        /// in order); the posture semantics are identical too — trips are
-        /// annotated and never drop a sample, and a tripped certification run
-        /// reports [`CertVerdict::InvalidReCollect`] without writing a
-        /// stitched subset (the full unfiltered stream is what reached
-        /// `sink`, retained only as characterization evidence).
+        /// stream written to `sink` is one byte per sample, in the order the
+        /// source emitted them. The posture semantics are those of
+        /// [`Self::collect`], except that the retained trip list is capped:
+        /// trips are annotated and never drop a sample, and a tripped
+        /// certification run reports [`CertVerdict::InvalidReCollect`] without
+        /// writing a stitched subset (the full unfiltered stream is what
+        /// reached `sink`, retained only as characterization evidence).
         ///
         /// Returns the [`StreamSummary`] (verdict + metadata + bytes
         /// written). The caller decides, from the verdict, whether the
@@ -898,13 +897,13 @@ mod std_collection {
         /// `restart_total` field that records `numberOfRestarts ×
         /// samplesPerRestart` for the companion restart file.
         ///
-        /// The base document is the schema-validated [`DatasetMetadata`]
-        /// serialization (whose `sample_count` equals the raw file's byte
-        /// length — one byte per sample); `restart_total` is appended so the
-        /// raw-file count and the restart-file count are both recorded in one
-        /// sidecar and stay consistent with the files on disk (ISC-99). The
-        /// extra key is ignored by the subset validator, which checks only
-        /// the required/declared properties.
+        /// The base document is the [`DatasetMetadata`] serialization, which
+        /// the tests validate against the schema (its `sample_count` equals
+        /// the raw file's byte length — one byte per sample); `restart_total`
+        /// is appended so the raw-file count and the restart-file count are
+        /// both recorded in one sidecar and stay consistent with the files on
+        /// disk (ISC-99). The extra key is ignored by the subset validator,
+        /// which checks only the required/declared properties.
         pub(crate) fn metadata_json_with_restart(&self, restart_total: u32) -> String {
             let base = self.metadata.to_json();
             // Splice `,"restart_total":N` before the closing brace. `to_json`
@@ -1295,9 +1294,8 @@ mod std_collection {
 #[cfg(feature = "std")]
 pub(crate) use std_collection::StreamSummary;
 
-// The bounded-chunk constant is referenced only by the collection module's
-// memory-boundedness test; gate the re-export to test builds so non-test
-// builds carry no unused import.
+// These two constants are referenced outside `std_collection` only by tests;
+// gate the re-export to test builds so non-test builds carry no unused import.
 #[cfg(all(feature = "std", test))]
 pub(crate) use std_collection::{MAX_TRIP_ANNOTATIONS, STREAM_CHUNK_SAMPLES};
 
@@ -1445,10 +1443,10 @@ mod tests {
 
     /// ISC-44: `RawCollector` is a distinct type with no conditioned-output
     /// surface — it holds no conditioner and exposes no block-emission method.
-    /// This test compiles only because the raw and conditioned paths are
-    /// separate types constructed separately (a runtime flag could not be
-    /// type-checked this way). The pipeline's `conditioned_block` has no
-    /// counterpart here, asserted by the absence of any such call.
+    /// The test checks that a `RawCollector` is constructed on its own and is
+    /// accepted where only that type is. That it has no conditioner and no
+    /// counterpart of the pipeline's `conditioned_block` is visible in its
+    /// definition; no assertion here checks it.
     #[test]
     fn raw_collector_is_distinct_type_without_conditioner() {
         // RawCollector and EntropyPipeline are different types over the same S;
@@ -1457,8 +1455,7 @@ mod tests {
         crate::test_support::start_module();
         let c = RawCollector::new(PrngMock::new(), MinEntropy::from_bits(2), alpha20()).unwrap();
         takes_raw(&c);
-        // The collector exposes no conditioner accessor and no conditioned
-        // block method (would not compile if it did): only raw collection.
+        // A new collector is not operational until its startup tests pass.
         assert!(!c.is_operational());
     }
 
@@ -1629,11 +1626,10 @@ mod tests {
 
         #[test]
         fn characterization_with_apt_trip_keeps_complete_buffer() {
-            // Claim H = 2 on a wide source that, post-startup, collapses to an
-            // alternating low-variety pattern → APT trips within a window.
-            // Use a source dying to a constant first (RCT) is simplest, but to
-            // exercise APT specifically we drive a low-variety oscillation by
-            // claiming high H on an 8-bit source that emits two values.
+            // Claim H = 8 on an 8-bit source that, after startup, alternates
+            // between two values: no value repeats back to back, so RCT does
+            // not trip, and the reference value fills half the window, so APT
+            // does.
             #[derive(Debug)]
             struct OscWide {
                 emitted: u32,
@@ -1753,8 +1749,8 @@ mod tests {
         #[test]
         fn emit_honors_requested_count_one_byte_each() {
             crate::test_support::start_module();
-            // Parameterized to a smaller N for speed; the constant wiring is
-            // asserted separately above. One byte per sample by Vec<u8> type.
+            // Smaller counts, for speed; the test above checks the value of the
+            // full-size constant. One byte per sample by the Vec<u8> type.
             let mut c = started(2);
             for n in [1u32, 100, 5000] {
                 let dataset = c
@@ -1986,8 +1982,8 @@ mod tests {
 
         #[test]
         fn json_roundtrip_string_escaping() {
-            // collection_params with quotes/newlines must serialize and re-parse
-            // intact (escaping correctness).
+            // Metadata strings with quotes, a newline and a tab must serialize
+            // to a document that parses and validates.
             #[derive(Debug)]
             struct QuoteMock {
                 emitted: u32,

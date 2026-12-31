@@ -2,11 +2,12 @@
 //!
 //! This module backs the default-off `collect` binary. It drives the
 //! crate-private [`crate::raw`] collector to write SP 800-90B raw and
-//! restart datasets to disk, under a versioned per-OE layout with a
-//! top-level sha256 manifest, resumable via a content-hash session
-//! checkpoint. **Everything here is outside the cryptographic boundary**
-//! — it is gated behind the `collection` feature, the library
-//! surface carries none of it, and the only public entry point is [`run`].
+//! restart datasets to disk, under a per-OE directory layout with versioned
+//! metadata sidecars and a top-level sha256 manifest, resumable via a
+//! content-hash session checkpoint. **Everything here is outside the
+//! cryptographic boundary** — it is gated behind the `collection` feature,
+//! the library surface carries none of it, and the only public entry point
+//! is [`run`].
 //!
 //! # Why a fresh source per restart round
 //!
@@ -31,15 +32,15 @@
 //! <datasets-dir>/<oe-id>/<timer>/<boundary>/
 //!   raw.bin         1,000,000 one-byte samples (streamed)
 //!   restart.bin     1000 × 1000 one-byte samples (fresh source per row)
-//!   metadata.json   versioned sidecar (validated against the vendored schema)
+//!   metadata.json   versioned sidecar (the vendored schema's fields and restart_total)
 //! <datasets-dir>/manifest.sha256   sha256 of every emitted file (one per line)
 //! <datasets-dir>/collection-session.json   resumable content-hash checkpoint
 //! ```
 //!
-//! Two boundaries are emitted per OE: `lower` (a tight measurement loop, the
-//! worst-case lower bound on per-sample entropy) and `upper` (normal
-//! operation). A reviewer thus sees the per-OE entropy floor and the
-//! operating point side by side.
+//! Two directories are emitted per OE, `lower` and `upper`, meant for a
+//! tight-loop capture and a normal-operation capture. The tool collects both
+//! in the same way: apart from what the tool prints, the boundary changes only
+//! the directory name and a segment of the checkpoint hash (#156).
 //!
 //! # Characterization mode (`--characterization N`)
 //!
@@ -93,14 +94,14 @@ pub(crate) const SESSION_FILE: &str = "collection-session.json";
 
 /// Which boundary dataset a directory holds.
 ///
-/// Both are collected per OE (ISC-116): the lower boundary is the
-/// worst-case per-sample entropy under a tight loop; the upper boundary is
-/// the normal-operation operating point.
+/// Both directories are written per OE (ISC-116). They are meant for a tight
+/// measurement loop and for normal operation, but the capture itself does not
+/// depend on the boundary (#156).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Boundary {
-    /// Tight measurement loop — lower bound on per-sample entropy.
+    /// Directory meant for a tight measurement loop.
     Lower,
-    /// Normal operation — the operating point.
+    /// Directory meant for normal operation.
     Upper,
 }
 
@@ -114,7 +115,7 @@ impl Boundary {
         }
     }
 
-    /// Human description folded into the dataset's `collection_params`.
+    /// Human description, printed by `--dry-run`.
     const fn description(self) -> &'static str {
         match self {
             Self::Lower => "lower boundary (tight measurement loop)",
@@ -140,8 +141,8 @@ pub(crate) trait SourceFactory {
     /// The noise source this factory builds.
     type Source: NoiseSource;
 
-    /// Builds a brand-new source instance. Called once per raw run and once
-    /// per restart round.
+    /// Builds a brand-new source instance. Called once per raw run, once per
+    /// characterization run and once per restart round.
     ///
     /// # Errors
     ///
@@ -217,9 +218,9 @@ pub(crate) struct Plan {
 
 /// An error surfaced to the tool operator (the bin boundary).
 ///
-/// The sample/health hot path never panics; the collector returns typed
-/// [`EntropyError`]s, the filesystem returns IO errors, and this type folds
-/// both into one operator-facing message. The bin maps it to a process exit.
+/// The collector returns typed [`EntropyError`]s, the filesystem returns IO
+/// errors, and this type folds both into one operator-facing message. The bin
+/// maps it to a process exit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CollectionError(pub String);
 
@@ -249,6 +250,8 @@ pub(crate) struct DatasetOutcome {
     /// Directory the files were written to.
     pub(crate) dir: PathBuf,
     /// Whether the raw run was submission-eligible (certification, trip-free).
+    /// Always `true` for a skipped certification dataset, whose earlier verdict
+    /// is not consulted, and `false` in characterization mode.
     pub(crate) raw_submission: bool,
     /// Number of restart rounds written (each a fresh source).
     pub(crate) restart_rounds_written: u32,
@@ -272,17 +275,22 @@ fn boundary_dir(plan: &Plan, timer_slug: &str, boundary: Boundary) -> PathBuf {
         .join(boundary.slug())
 }
 
-// ── Content-hash session checkpoint (mirrors acvp-harness/session.rs) ──────
+// ── Content-hash session checkpoint ────────────────────────────────────────
 
 /// A resumable checkpoint over the dataset directory.
 ///
 /// Each completed boundary dataset is recorded by a **content hash** of its
-/// full specification (OE, timer, boundary, counts, claim, schema version).
-/// On re-run the same spec hashes identically and is skipped; any change to
-/// the spec produces a different hash and forces a re-collect. The store is
-/// the `collection-session.json` file — the same write-before-work,
-/// idempotent-resume discipline as the ACVP harness session store, applied
-/// to local dataset collection.
+/// specification (OE, timer, boundary, counts or characterization length,
+/// claim, α, and a descriptor-format tag); a characterization capture with
+/// health trips is not recorded. On re-run a recorded spec hashes identically
+/// and is skipped, a characterization capture only when its file also has the
+/// requested length. A spec whose hash is not recorded is collected. A
+/// recorded hash stays when a later run with another claim writes over the
+/// same files, so going back to the earlier claim skips the dataset although
+/// the files are the later run's. Going back to an earlier characterization
+/// length collects again, because the file's length differs. The store is
+/// the `collection-session.json` file, rewritten each time a dataset is
+/// recorded, after that dataset's files are written.
 struct SessionStore {
     path: PathBuf,
     done: Vec<String>,
@@ -315,18 +323,19 @@ impl SessionStore {
     }
 }
 
-/// Content hash of one boundary dataset's full spec. Identical spec ⇒
-/// identical hash ⇒ skipped on resume; any spec change ⇒ different hash ⇒
-/// re-collect. (sha256 of a canonical descriptor string.)
+/// Content hash of one boundary dataset's specification. An identical spec
+/// gives an identical hash, by which [`SessionStore`] finds a recorded
+/// dataset; any spec change gives a different hash. (sha256 of a canonical
+/// descriptor string.)
 fn dataset_content_hash(
     plan: &Plan,
     timer_slug: &str,
     boundary: Boundary,
 ) -> Result<String, CollectionError> {
-    // Mode segment: the production (raw + restart) descriptor is byte-identical
-    // to the pre-characterization format, so existing certification datasets
-    // hash unchanged and are not forced to re-collect. Characterization uses a
-    // distinct `char|n=N` segment so the two modes never collide on resume.
+    // Mode segment: the production (raw + restart) descriptor lists its three
+    // counts, and characterization uses a distinct `char|n=N` segment, so the
+    // two modes never collide on resume. Changing either form changes the
+    // hashes and forces datasets already recorded to be collected again.
     let mode = match plan.characterization {
         None => format!(
             "raw={}|rounds={}|per_round={}",
@@ -347,8 +356,10 @@ fn dataset_content_hash(
     sha256_hex(descriptor.as_bytes())
 }
 
-/// Parses the `done` hash list from the session JSON. Tolerant: a malformed
-/// file yields an empty list rather than aborting collection.
+/// Extracts the `done` hash list from the session JSON: the non-empty
+/// strings between the first `[` after `"done"` and the next `]`, each from
+/// one quote to the next or to the `]`. A text without these delimiters
+/// yields an empty list, not an error. The JSON is not validated.
 fn parse_done_hashes(text: &str) -> Vec<String> {
     // Minimal extraction of the "done": ["...","..."] string array. The file
     // is tool-owned and tiny; this avoids pulling a JSON dependency.
@@ -488,9 +499,9 @@ fn write_manifest(datasets_dir: &Path) -> Result<(), CollectionError> {
     Ok(())
 }
 
-/// Recursively gathers `(sha256_hex, relative_path)` for every dataset file
-/// (raw.bin / restart.bin / metadata.json) under `root`, excluding the
-/// manifest and session files themselves.
+/// Recursively gathers `(sha256_hex, relative_path)` for every file under
+/// `dir`, whatever its name, excluding the manifest and session files
+/// themselves. Paths are relative to `root`.
 fn collect_dataset_files(
     root: &Path,
     dir: &Path,
@@ -556,8 +567,9 @@ fn collect_raw<F: SourceFactory>(
 
 /// Streams the restart dataset to `<dir>/restart.bin`, allocating a **fresh
 /// source per round** (ISC-118). Each round runs startup gating, then streams
-/// `restart_samples_per_round` samples. Returns the number of rounds written
-/// and the rounds' trip status folded into the last summary.
+/// `restart_samples_per_round` samples. Returns the number of rounds written.
+/// A startup trip ends the collection with an error. Trips while a round's
+/// samples are streamed are not reported.
 fn collect_restart<F: SourceFactory>(
     factory: &mut F,
     plan: &Plan,
@@ -575,8 +587,8 @@ fn collect_restart<F: SourceFactory>(
         let mut collector = RawCollector::new(source, plan.claim.claimed_h, plan.claim.alpha)?;
         collector.run_startup()?;
         // Characterization posture: a restart row is captured unfiltered;
-        // per-row acceptance is the downstream §6.3 gate's job, not this
-        // writer's.
+        // acceptance of the matrix is the job of the restart tests (SP 800-90B
+        // §3.1.4.2 and §3.1.4.3) run on the file later, not of this writer.
         let _summary = collector.stream_to(
             CollectionPosture::Characterization,
             plan.counts.restart_samples_per_round,
@@ -790,12 +802,12 @@ fn collect_one_boundary<F: SourceFactory>(
 }
 
 /// Collects BOTH boundary datasets (lower + upper) for one OE (ISC-116),
-/// resumable: a boundary already recorded in the checkpoint is skipped.
+/// resumable: a boundary already recorded in the checkpoint is skipped, a
+/// characterization capture only when its file also has the requested length.
 ///
 /// # Errors
 ///
-/// Returns a [`CollectionError`] on any filesystem or collection failure;
-/// the sample/health hot path itself never panics.
+/// Returns a [`CollectionError`] on any filesystem or collection failure.
 pub(crate) fn collect_oe<F: SourceFactory>(
     factory: &mut F,
     plan: &Plan,
@@ -827,15 +839,15 @@ pub(crate) fn collect_oe<F: SourceFactory>(
 /// Production counts and claim are used by default (raw + restart, both
 /// boundaries; H = 1). `--claim <H>` overrides the claim per OE, constrained to
 /// the non-binary APT grid rows ({0.5, 1, 2, 4, 8}); an off-grid value is a
-/// typed error. `--characterization N` instead captures a single contiguous
-/// N-sample run per boundary to `characterization.bin` (see the module docs);
-/// point it at its own `--datasets-dir`. `--dry-run` prints the plan and the
-/// resumable status without touching the noise source. This is
+/// typed error, and a row above the jitter source's 1-bit ceiling is refused
+/// when collection starts. `--characterization N` instead captures a single
+/// contiguous N-sample run per boundary to `characterization.bin` (see the
+/// module docs); point it at its own `--datasets-dir`. `--dry-run` prints the
+/// plan without touching the noise source or the checkpoint. This is
 /// the **tool boundary**: argument and IO errors are surfaced to the
-/// operator via the returned `Result` and a process exit; no panic path is
-/// introduced on the sample/health side. Output goes to the injected `out`
-/// sink (the bin passes a locked stdout handle), so the library introduces no
-/// direct stdout writes.
+/// operator via the returned `Result` and a process exit. Output goes to the
+/// injected `out` sink (the bin passes a locked stdout handle), so the library
+/// introduces no direct stdout writes.
 ///
 /// # Errors
 ///
@@ -893,10 +905,10 @@ pub fn run<W: Write>(args: &[String], out: &mut W) -> Result<(), CollectionError
     Ok(())
 }
 
-/// The default production claim (conservative): H = 1 bit/sample at the
-/// ratified default α = 2^-30 ([`Alpha::DEFAULT`], the jent-precedent
-/// value the health layer defaults to). The real per-OE claim is set
-/// after the pilot EA assessment; this default keeps the tool runnable
+/// The default production claim: H = 1 bit/sample, the jitter source's
+/// design ceiling, at the ratified default α = 2^-30 ([`Alpha::DEFAULT`], the
+/// jent-precedent value the health layer defaults to). The real per-OE claim
+/// is set after the pilot EA assessment; this default keeps the tool runnable
 /// for a first capture. Override it per-OE with `--claim <H>` (grid-constrained;
 /// see [`parse_grid_claim`]).
 fn default_claim() -> ClaimConfig {
@@ -965,9 +977,11 @@ fn parse_rational(raw: &str) -> Result<(u64, u64), CollectionError> {
 /// jitter source, which declares a **4-bit alphabet** (`SourceSpec::new(4)`,
 /// digitized symbols 0..15 — see `jitter::tests::spec_and_ceiling_are_the_design_values`),
 /// so `is_binary()` is false and the APT test runs on the **non-binary** table.
-/// The only valid claims are therefore exactly the non-binary APT table's H
+/// The claims this accepts are therefore exactly the non-binary APT table's H
 /// rows ({0.5, 1, 2, 4, 8} — see [`APT_ALPHA30_NON_BINARY`]; the H column is
-/// α-independent). If a binary (1-bit) source is ever added to this tool, this
+/// α-independent). A row above the source's ceiling (1 bit for the jitter
+/// source) is accepted here and refused when the collector is constructed.
+/// If a binary (1-bit) source is ever added to this tool, this
 /// grid choice must become alphabet-aware — the jitter source's declared 4-bit
 /// width (asserted by `jitter::tests::spec_and_ceiling_are_the_design_values`)
 /// guards that assumption. The grid is **derived from the table**, never a
@@ -1449,8 +1463,7 @@ mod tests {
     /// expected files in each. It does **not** assert the two captures
     /// differ: `collect_raw` currently discards its `boundary` argument, so
     /// they are byte-identical in method and differ only by directory slug
-    /// and content-hash segment (#156). The former name claimed boundary
-    /// coverage while proving directory coverage.
+    /// and content-hash segment (#156).
     fn both_boundary_directories_are_emitted() {
         crate::test_support::start_module();
         let dir = temp_dir("dual-boundary");
@@ -1470,7 +1483,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    // ── ISC-61: versioned layout + sha256 manifest ───────────────────────
+    // ── ISC-61: dataset layout + sha256 manifest ─────────────────────────
 
     #[test]
     fn layout_is_versioned_and_manifest_checksums_verify() {
@@ -1506,7 +1519,7 @@ mod tests {
     #[test]
     fn sha256_hex_matches_known_answer() {
         crate::test_support::start_module();
-        // FIPS 180-4 / NIST KAT: sha256("abc").
+        // Known answer: SHA-256 of "abc".
         let hex = sha256_hex(b"abc").unwrap();
         assert_eq!(
             hex,
@@ -1608,8 +1621,8 @@ mod tests {
         // Every sample reached the sink...
         assert_eq!(sink.total, u64::from(count));
         assert_eq!(summary.bytes_written, u64::from(count));
-        // ...but no single write exceeded the bounded chunk: peak in-memory
-        // sample buffer is the fixed chunk, NOT the total count.
+        // ...and no single write exceeded the chunk size. The sink sees only
+        // the size of each write, not how much the collector holds.
         assert!(
             sink.max_single_write <= crate::raw::STREAM_CHUNK_SAMPLES as usize,
             "streaming buffer must stay bounded: max write {} > chunk {}",
@@ -1631,7 +1644,7 @@ mod tests {
         assert!(runbook.to_lowercase().contains("resum"));
     }
 
-    // ── CLI arg parsing (tool boundary, no hot-path panics) ──────────────
+    // ── CLI arg parsing (tool boundary) ──────────────────────────────────
 
     #[test]
     fn cli_requires_oe_and_dir() {
@@ -1949,7 +1962,7 @@ mod tests {
     #[test]
     fn claim_flag_rejects_off_grid_and_garbage() {
         crate::test_support::start_module();
-        // ISC-26: an off-grid value is refused, NEVER rounded to a neighbour.
+        // An off-grid value is refused, NEVER rounded to a neighbour.
         for tok in [
             "0.6", "0.7", "3", "1.5", "0", "0.55", "5", "9", "abc", "-1", "1.0.0", ".",
         ] {
@@ -1981,7 +1994,7 @@ mod tests {
     #[test]
     fn absent_claim_uses_default_h1() {
         crate::test_support::start_module();
-        // ISC-26 / ISC-25: no --claim → default_claim() unchanged (H=1, α DEFAULT).
+        // ISC-25: no --claim → default_claim() unchanged (H=1, α DEFAULT).
         let v = argv(&["--oe-id", "x", "--datasets-dir", "/tmp/x"]);
         assert_eq!(CliArgs::parse(&v).unwrap().claim, None);
         let dc = default_claim();
@@ -1992,7 +2005,7 @@ mod tests {
     #[test]
     fn accepted_claim_never_changes_alpha() {
         crate::test_support::start_module();
-        // ISC-25: every accepted grid claim keeps α at DEFAULT (2^-30).
+        // ISC-25: the default α is 2^-30, and every grid claim parses.
         for tok in ["0.5", "1", "2", "4", "8"] {
             let h = parse_grid_claim(tok).unwrap();
             let cfg = ClaimConfig {
@@ -2006,7 +2019,7 @@ mod tests {
     #[test]
     fn claim_recorded_in_metadata_steps() {
         crate::test_support::start_module();
-        // ISC-26 / ISC-14: a collection built with the ratified 0.5 claim records
+        // ISC-14: a collection built with the ratified 0.5 claim records
         // claimed_h_steps=128 in every boundary's metadata.json.
         let dir = temp_dir("claim-meta");
         let mut plan = small_plan(dir.clone());

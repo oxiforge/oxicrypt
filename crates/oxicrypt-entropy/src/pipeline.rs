@@ -380,7 +380,7 @@ mod tests {
         EntropyPipeline::new(PrngMock::new(), MinEntropy::from_bits(2), alpha20()).unwrap()
     }
 
-    // ── Construction (held over from trait-core, now with α) ─────────
+    // ── Construction ─────────────────────────────────────────────────
 
     #[test]
     fn claim_above_ceiling_is_refused() {
@@ -422,8 +422,8 @@ mod tests {
     #[test]
     fn default_alpha_30_is_now_supported() {
         crate::test_support::start_module();
-        // The ratified default α = 2⁻³⁰ is table-covered (generated grid):
-        // construction succeeds where it previously returned UnsupportedAlpha.
+        // The ratified default α = 2⁻³⁰ is table-covered (generated grid),
+        // so construction succeeds.
         // PrngMock is an 8-bit (non-binary) source; H = 2 → cutoff 190.
         assert!(
             EntropyPipeline::new(PrngMock::new(), MinEntropy::from_bits(2), Alpha::DEFAULT).is_ok()
@@ -519,12 +519,10 @@ mod tests {
     #[test]
     fn on_demand_runs_from_clean_state() {
         crate::test_support::start_module();
-        // Drive the continuous RCT to the brink (10 of 11 repeats is
-        // impossible to arrange through a PRNG source, so probe the
-        // mechanism instead: on-demand succeeds on a healthy source and
-        // consumes a full fresh battery — state carryover from the
-        // continuous monitor would not change sample accounting, so also
-        // verify the continuous monitor was REPLACED by the fresh one).
+        // On-demand testing succeeds on a healthy source and consumes one
+        // full battery of new samples. Sample accounting cannot show that
+        // the monitor is replaced; that is tested by
+        // on_demand_replaces_the_continuous_monitor.
         let mut p = healthy_pipeline();
         p.run_startup().unwrap();
         for _ in 0..50 {
@@ -587,10 +585,9 @@ mod tests {
     /// Feed the same value until the RCT trips, returning how many it took.
     /// `None` means it never tripped within `limit`.
     fn samples_until_rct_trip(p: &mut EntropyPipeline<ScriptedMock>, limit: u32) -> Option<u32> {
-        // "First error" is not the same as "RCT trip". Today only the RCT is
-        // reachable first (cutoff 11, far short of the APT's 512-sample window),
-        // but that is one constant away from silently measuring something else
-        // while both sides stay equal — so assert the cause, not merely a failure.
+        // The assertion admits any health-test failure, RCT or APT. On a
+        // constant source the RCT comes first: its cutoff here is 11, the
+        // APT's is 177.
         (1..=limit).find(|_| {
             if let Err(e) = p.sample() {
                 assert!(
@@ -606,29 +603,20 @@ mod tests {
 
     /// ISC-49 — restart tests begin from clean health-test state.
     ///
-    /// `on_demand_runs_from_clean_state` asserts the emitted-sample count and
-    /// nothing else; its own comment promised to "verify the continuous monitor
-    /// was REPLACED by the fresh one" and then did not. A reader checking coverage
-    /// by reading comments would conclude this was covered.
+    /// Sample accounting cannot show that the monitor is replaced. The observable
+    /// difference is RCT run-count carryover, so this measures it
+    /// **differentially**: the number of identical samples needed to trip the RCT
+    /// after an on-demand test must equal the number needed from a clean monitor.
+    /// If the continuous monitor were carried over, the run already in progress
+    /// would count toward the cutoff and the trip would arrive earlier.
     ///
-    /// Sample accounting cannot show replacement — the comment says as much. The
-    /// observable difference is RCT run-count carryover, so this measures it
-    /// **differentially** rather than against a hardcoded cutoff: the number of
-    /// identical samples needed to trip the RCT after an on-demand test must equal
-    /// the number needed from a clean monitor. If the continuous monitor were
-    /// carried over, the run already in progress would count toward the cutoff and
-    /// the trip would arrive earlier.
-    ///
-    /// **Scope, stated rather than implied:** this proves whole-object replacement
-    /// of the monitor, which is what `run_battery` does (`self.monitor = fresh`),
-    /// and a mutation discarding that assignment fails here by name. It does NOT
-    /// separately probe the APT half of the monitor's state; a contrived mutation
-    /// that reset the RCT while carrying the APT window across would survive. That
-    /// probe was attempted and abandoned deliberately: the APT's target is the
-    /// FIRST sample of each 512-sample window, so a differential fixture needs
-    /// window-alignment control this mock does not have, and the attempt tripped
-    /// in one configuration and not the other. A test that cannot be made
-    /// deterministic is worse than a documented gap.
+    /// **Scope:** this shows that `run_battery` installs the fresh monitor
+    /// (`self.monitor = fresh`); a mutation discarding that assignment fails here.
+    /// It does NOT separately probe the APT half of the monitor's state: a monitor
+    /// that reset the RCT and carried the APT window across would pass. The APT's
+    /// target is the FIRST sample of each 512-sample window, so a differential
+    /// test of it needs control over window alignment that this mock does not
+    /// have.
     #[test]
     fn on_demand_replaces_the_continuous_monitor() {
         const LIMIT: u32 = 4096;
@@ -638,9 +626,9 @@ mod tests {
         let mut clean =
             EntropyPipeline::new(ScriptedMock::new(), MinEntropy::from_bits(2), alpha20()).unwrap();
         clean.run_startup().unwrap();
-        // Precondition the measurement depends on and did not assert: the last
-        // sample before the run must differ from the stuck value, or the run
-        // starts at 2 and both counts shift. Deterministic today, asserted anyway.
+        // Precondition of the measurement: the last sample before the run must
+        // differ from the stuck value, or the stuck run continues one already
+        // begun and trips early.
         assert_ne!(
             clean.source().last_prng_sample.get(),
             Some(0xA5),
@@ -652,12 +640,13 @@ mod tests {
 
         // ABSOLUTE anchor, not just a differential one. `after == baseline` alone
         // is blind to any mutation that moves BOTH sides equally — installing the
-        // fresh monitor with the wrong claim, the wrong alpha, or an inverted
-        // is_binary() all keep the two counts equal while silently weakening the
-        // continuous health test for the rest of the pipeline's life. Pinning the
-        // baseline to the SP 800-90B §4.4.1 RCT cutoff for this pipeline's own
-        // configuration (H = 2 bits, alpha = 2^-20) closes that whole family:
-        // C = 1 + ceil(20 / 2) = 11.
+        // fresh monitor with the wrong claim or the wrong alpha keeps the two
+        // counts equal while changing the continuous health test for the rest of
+        // the pipeline's life. Pinning the baseline to the SP 800-90B §4.4.1 RCT
+        // cutoff for this pipeline's own configuration (H = 2 bits,
+        // alpha = 2^-20) catches those that change the RCT cutoff:
+        // C = 1 + ceil(20 / 2) = 11. An inverted is_binary() does not change it;
+        // oscillating_source_trips_apt_within_one_window catches that.
         assert_eq!(
             baseline, 11,
             "the on-demand battery must install a monitor for the pipeline's own \
@@ -822,9 +811,9 @@ mod tests {
     /// pipeline's §4.3 startup gate → draw two conditioned blocks (the
     /// first is the 32-byte seed, the first 16 bytes of the second are the
     /// nonce) → instantiate + generate through `HashDrbgSha256`'s gated
-    /// API. The instantiate/generate calls go through both the
-    /// `require_operational` and `require_allowed` gates, so this also
-    /// proves the seed flows across the cryptographic boundary.
+    /// API. `instantiate` checks `require_operational` and `require_allowed`,
+    /// and `generate` checks `require_operational`; the test runs with both
+    /// satisfied.
     #[test]
     fn conditioned_output_seeds_module_gated_drbg() {
         use oxicrypt_drbg::HashDrbgSha256;

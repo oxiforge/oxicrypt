@@ -9,7 +9,7 @@
 //! [`oxicrypt_entropy::collection::run`] entry point.
 //!
 //! Errors are surfaced to the operator via the process exit code (the tool
-//! boundary); the sample/health hot path inside the library never panics.
+//! boundary).
 //!
 //! The binary is outside the module boundary and is not the module image, so
 //! it starts the module with the HMAC-SHA-256 CAST as its integrity group and
