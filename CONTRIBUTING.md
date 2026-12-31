@@ -131,7 +131,7 @@ Two kinds of fault can pass a pull request and are left to the daily run, which 
 
 ```bash
 scripts/run-gates.py --commit           # at each commit: lint, the document checks, the tests
-scripts/run-gates.py                    # at the end: everything the change still needs
+scripts/run-gates.py                    # optional: also the slow checks the change reaches
 scripts/run-gates.py --list             # the choice, not run
 scripts/run-gates.py --base <commit>    # only what changed since a commit that passed
 scripts/run-gates.py --only fmt,miri:aes
@@ -142,7 +142,18 @@ scripts/run-gates.py --rerun            # also those that passed before
 
 A gate that passed needs only what changed since. The script keeps the files each gate last passed on, and compares them with the files as they are, so an amended or rebased commit costs what it changed, and what `main` brought in counts. That pass no longer counts when the gate's commands, the environment, the toolchains, the scripts that choose and run it, an ignored file, or a file outside the tree that a gate reads, such as the Security Policy, differ. Then the gate needs what changed since the merge base. `--list` names each gate that is left out, with the reason.
 
-`--commit` leaves the slow gates, listed as `FINAL` in the script, to the run without it. They stay owed, and that run does each once, for everything since it last passed. Do that run before the merge: continuous integration runs neither the Kani proofs nor the fuzz targets, and nothing is owed for a commit that `main` holds. One run at a time works in a worktree, and a second one says so and stops.
+`--commit` leaves the slow gates, listed as `FINAL` in the script, to the run without it. They stay owed, and that run does each once, for everything since it last passed. One run at a time works in a worktree, and a second one says so and stops.
+
+**What to run, and when.**
+
+| Checks | Who runs them | When |
+|---|---|---|
+| Formatting, lints, documents, tests | You: `scripts/run-gates.py --commit` | Before each commit |
+| Each Kani proof or fuzz target that your branch edits. A change to comments alone does not count | You: `scripts/check-kani-proofs.sh <crate>` or `scripts/run-fuzz.sh <target>` | Once, when the branch is finished, just before you open the pull request. Not at each commit. Say in the pull request that the run passed |
+| Every other CI job: Miri, the C tests, the other build configurations | CI | On your pull request |
+| All Kani proofs and all fuzz targets, which are not in CI | A maintainer | Before each release |
+
+A pull request merges when CI is green. No local run replaces that.
 
 Each run prints the time its gates took and adds it to `run-gates-times.jsonl` in the git directory that the worktrees share. `scripts/run-gates.py --times` adds up those of the current branch by gate, and `--times all` those of every branch.
 

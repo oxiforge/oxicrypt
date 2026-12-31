@@ -260,10 +260,8 @@ optimization for iteration, never a correctness shortcut:
   add it to those lists; a test of `tools/doc-guard` or `scripts/test_run_gates.py` fails until you
   do. Once a day, overnight, CI runs every job on `main` on GitHub's machines, if `main` has changed
   since the last daily run that passed. CI never runs the Kani proofs or the fuzz targets.
-  `scripts/run-gates.py` runs the same gates here, and those two kinds as well. A gate that passed
-  is needed again only for what changed since. At each commit run it with `--commit`: lint, the
-  document checks and the tests. At the end of the work, before the merge, run it without options:
-  it runs the slow gates that are still owed, once each, fuzz targets for an hour among them. Leave
+  `scripts/run-gates.py` runs the same gates here, and those two kinds as well. The table below
+  says what to run and when. A gate that passed is needed again only for what changed since. Leave
   the tree alone while it runs, since a run during which a file changed is no pass. `--list` prints
   the choice and the reasons, `--only`, `--skip`, `--all` and `--rerun` override it,
   `--base <commit>` covers only what changed since a commit that passed, and `--times` prints what
@@ -273,6 +271,17 @@ optimization for iteration, never a correctness shortcut:
   is set: `no-maxwell` for the tests without maxwell, `full` for those and maxwell. A run with
   `--profile quick` is never evidence that tests pass. `git push --no-verify` also skips the leak
   checks, so never use it to get past a failing check.
+
+**What to run, and when.**
+
+| Checks | Who runs them | When |
+|---|---|---|
+| Formatting, lints, documents, tests | You: `scripts/run-gates.py --commit` | Before each commit |
+| Each Kani proof or fuzz target that your branch edits. A change to comments alone does not count | You: `scripts/check-kani-proofs.sh <crate>` or `scripts/run-fuzz.sh <target>` | Once, when the branch is finished, just before you open the pull request. Not at each commit. Say in the pull request that the run passed |
+| Every other CI job: Miri, the C tests, the other build configurations | CI | On your pull request |
+| All Kani proofs and all fuzz targets, which are not in CI | A maintainer | Before each release |
+
+A pull request merges when CI is green. No local run replaces that.
 
 ### SP 800-90B reference datasets
 
