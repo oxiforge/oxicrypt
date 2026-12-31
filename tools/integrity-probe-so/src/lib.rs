@@ -7,11 +7,11 @@
 //! the **host** binary, so a cdylib would verify the wrong file or be
 //! excluded from the check entirely.
 //!
-//! The current design has no such failure available to it. The slot is
-//! located by its own runtime address, and the load base is that address
-//! minus the slot's recorded RVA, so every range resolves inside this
-//! library's mapping no matter who loaded it. There is no step at which
-//! the host could be substituted.
+//! The slot is located by its own runtime address, and the load base is
+//! that address minus the slot's recorded RVA, so the ranges read from
+//! memory are computed from this library's own mapping, no matter who
+//! loaded it. The ranges read from the image file come from the file the
+//! operating system names for that same address.
 //!
 //! Loaded by `tests/self_verification.rs`, which signs this library, leaves
 //! the host untouched, and checks that tampering with *this file* is what
@@ -44,8 +44,8 @@
 /// # Safety
 ///
 /// Takes no arguments and returns a plain `i32`, so there is nothing a
-/// caller can get wrong. `unsafe extern` is the C ABI's requirement, not
-/// a property of this function.
+/// caller can get wrong. The function is declared `unsafe`, but it has no
+/// precondition.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxicrypt_probe_integrity() -> i32 {
     const START: &[oxicrypt_module::KatEntry] = &[
@@ -103,8 +103,8 @@ fn verdict() -> i32 {
 /// # Safety
 ///
 /// Takes no arguments and returns a plain `usize`, so there is nothing a
-/// caller can get wrong. `unsafe extern` is the C ABI's requirement, not
-/// a property of this function.
+/// caller can get wrong. The function is declared `unsafe`, but it has no
+/// precondition.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxicrypt_probe_slot_address() -> usize {
     oxicrypt_integrity::slot_address()

@@ -53,9 +53,8 @@ fn test_key() -> &'static SigningKey {
 /// The cdylib cargo built for this package.
 ///
 /// Derived from the test binary's own path rather than an environment
-/// variable, because cargo exposes `CARGO_BIN_EXE_*` for binaries and
-/// nothing equivalent for cdylibs — measured, not assumed: no
-/// `CARGO_CDYLIB_FILE_*` variable reaches this process.
+/// variable: cargo documents `CARGO_BIN_EXE_<name>` for a package's
+/// binaries and no stable equivalent for its cdylib.
 ///
 /// Building a package's tests does not oblige cargo to produce that
 /// package's cdylib artifact, so the file is built here rather than
@@ -234,8 +233,8 @@ fn a_signed_library_verifies_itself_inside_an_unsigned_host() {
     let _ = std::fs::remove_file(&so);
 }
 
-/// The direct form of the claim: the bytes verified live in the library's
-/// mapping, so no host could have been substituted for it.
+/// The direct form of the claim: the slot the module reports lies in the
+/// library's own mapping, not in the host's.
 #[test]
 fn the_verified_slot_lies_in_the_librarys_own_mapping() {
     let so = copy_cdylib("mapping");
