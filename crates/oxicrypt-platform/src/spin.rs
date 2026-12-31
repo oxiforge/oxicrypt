@@ -47,10 +47,15 @@ pub struct Busy;
 /// storage of the contents with zeros without running their destructors,
 /// since they belong to another process's memory image, leaves the cell
 /// empty, clears the lock and records the current id.
-/// Every other thread of the process reads the mark and waits for the
-/// current id before it contends for the lock, so no thread holds the
-/// cell while it is reset. The first `lock` in a process takes the same
-/// path from `0`, with nothing to discard.
+/// Any other thread of the process that calls `lock` reads the mark and
+/// waits for the current id before it contends for the lock, so no thread
+/// of the process takes the cell while it is reset. A guard the forking
+/// thread held is copied into the child, which must neither use nor drop
+/// that copy.
+///
+/// On Unix-like targets and Windows, the first `lock` of a new cell takes
+/// the same path from `0`, with nothing to discard. On any other target
+/// [`process_id`] is always `0`, so no reset ever runs.
 ///
 /// A process forked while one of its parent's threads was resetting the
 /// cell inherits a mark that names the parent. No thread of the child
@@ -87,23 +92,26 @@ const RESET_ZERO: u8 = 1;
 #[cfg(any(test, feature = "fault-injection"))]
 const RESET_NONZERO: u8 = 2;
 
-// SAFETY: the contents are reached only through a `SpinGuard`, and the
-// lock admits one guard at a time, so sharing the cell between threads
-// moves `T` between threads but never shares it; `T: Send` suffices.
+// SAFETY: the contents are reached through a `SpinGuard`, and the lock
+// admits one guard at a time, or by the one thread that resets the cell,
+// while no other thread of its process can take a guard. Sharing the cell
+// between threads therefore moves `T` between threads but never shares
+// it; `T: Send` suffices.
 unsafe impl<T: Send> Sync for SpinCell<T> {}
 
 /// Exclusive access to the contents of a [`SpinCell`]. Dropping it
 /// releases the lock.
 pub struct SpinGuard<'a, T> {
     cell: &'a SpinCell<T>,
-    // The guard hands out `&mut Option<T>`, so it is `Send` and `Sync`
-    // exactly when `&mut T` is.
+    // The guard hands out `&mut Option<T>`, so it is `Send` or `Sync`
+    // only when `&mut T` is.
     _contents: PhantomData<&'a mut T>,
 }
 
 impl<T> SpinCell<T> {
-    /// The empty contents a reset writes. A constant, so the write copies
-    /// a fixed image rather than a stack temporary of unspecified bytes.
+    /// The empty contents a reset writes. It is a constant so that the
+    /// compiler can copy a fixed image rather than a stack temporary of
+    /// unspecified bytes; the language does not guarantee that it does.
     const EMPTY: Option<T> = None;
 
     /// Creates an empty, unlocked cell with no recorded process.
@@ -207,12 +215,14 @@ impl<T> SpinCell<T> {
         let bytes = slot.cast::<u8>();
         for offset in 0..core::mem::size_of::<Option<T>>() {
             // SAFETY: the calling thread swapped the recorded id to
-            // `RESET_MARK` combined with the current id. Every other thread
-            // of this process reads that mark and spins until the current id
-            // is stored, and no thread of this process can hold a guard,
-            // because a guard is taken only after reading the current id. No
-            // other thread touches the contents, and `offset` is within the
-            // cell's storage.
+            // `RESET_MARK` combined with the current id. Any other thread of
+            // this process that calls `lock` reads that mark and takes no
+            // guard until the current id is stored, and no thread of this
+            // process has taken a guard, because a guard is taken only once
+            // the current id is recorded. A guard copied from the parent by
+            // a fork must not be used in the child. So no other thread
+            // touches the contents, and `offset` is within the cell's
+            // storage.
             unsafe { core::ptr::write_volatile(bytes.add(offset), 0) };
         }
         #[cfg(any(test, feature = "fault-injection"))]
@@ -230,7 +240,7 @@ impl<T> SpinCell<T> {
         // process does not own. Writing `EMPTY` does not drop the zeroed
         // bytes. The zeros are volatile writes because the bytes outside
         // `None`'s representation may be left unwritten by this write;
-        // unproven: no test runs a release build, where that can happen.
+        // unproven: no test reads those bytes after it.
         // SAFETY: as above, no other thread touches the contents, and `slot`
         // is valid and aligned for an `Option<T>`.
         unsafe { slot.write(Self::EMPTY) };

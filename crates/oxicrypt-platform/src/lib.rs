@@ -9,9 +9,12 @@
 //! access to the contents of a [`SpinCell`]. A contents access is made
 //! either under the cell's lock, or, when the cell resets for a new
 //! process, outside the lock by the one thread that marked the cell with
-//! `RESET_MARK` and its process id; every other thread of that process then
-//! spins until the new process id is recorded, and no thread of the new
-//! process can hold a guard.
+//! `RESET_MARK` and its process id; any other thread of that process that
+//! locks the cell then spins until the new process id is recorded, and no
+//! thread of the new process has taken a guard. A guard the forking thread
+//! held is copied into the child, which must neither use nor drop that
+//! copy.
+//!
 //! The workspace's `AGENTS.md` names the in-boundary crates that use
 //! `unsafe`, and `tools/doc-guard` checks that list against the crates.
 //! Every in-boundary crate outside that list is
@@ -21,14 +24,14 @@
 //!
 //! # Why a separate crate?
 //!
-//! The module's other crates are `#![forbid(unsafe_code)]`. Asking the
+//! Most of the module's crates are `#![forbid(unsafe_code)]`. Asking the
 //! operating system for random bytes or for the process id is a foreign
 //! function call, and a process-global cell that holds state behind a
 //! lock needs interior mutability through `UnsafeCell`; neither can be
-//! expressed in safe Rust. Isolating both here keeps every other crate
-//! free of `unsafe` and leaves one small surface to audit, mirroring the
-//! `oxicrypt-zeroize` and `oxicrypt-timer` precedent: one sanctioned
-//! category per crate.
+//! expressed in safe Rust. Isolating both here gives them to the crates
+//! that use this one without `unsafe` of their own and leaves one small
+//! surface to audit, mirroring the `oxicrypt-zeroize` and
+//! `oxicrypt-timer` precedent: one sanctioned category per crate.
 //!
 //! # Fork detection and its limit
 //!
