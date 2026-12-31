@@ -5,8 +5,9 @@ use std::sync::OnceLock;
 use oxicrypt_module::Error;
 use rayon::ThreadPool;
 
-/// A pool used only before the module is operational, that is, by the
-/// power-up self-tests.
+/// A pool used while the module is not operational: by the power-up
+/// self-tests, and by an operation still running when the module enters
+/// its error state.
 ///
 /// Its threads run nothing but this crate's sweeps. None of them can be a
 /// thread blocked in `initialize` waiting for the self-tests to finish, so
@@ -19,13 +20,15 @@ static SELF_TEST_POOL: OnceLock<Option<ThreadPool>> = OnceLock::new();
 /// The name each [`SELF_TEST_POOL`] thread carries, followed by its index.
 pub(crate) const THREAD_PREFIX: &str = "oxicrypt-slh-dsa-self-test-";
 
-/// Runs `op`, a parallel sweep: in rayon's global pool once the module is
-/// operational, and in [`SELF_TEST_POOL`] before then.
+/// Runs `op`, a parallel sweep: while the module is operational, in the rayon
+/// pool the caller runs in, or the global pool when it runs in none; and in
+/// [`SELF_TEST_POOL`] otherwise.
 ///
 /// # Errors
 ///
 /// `NotOperational`, naming the observed state, when the self-test pool
-/// cannot be built. The self-test that ran the sweep then fails.
+/// cannot be built. The self-test or operation that ran the sweep then
+/// fails.
 pub(crate) fn run<R: Send>(op: impl FnOnce() -> R + Send) -> Result<R, Error> {
     if oxicrypt_module::is_operational() {
         return Ok(op());

@@ -10,15 +10,17 @@
 //! declarative macro (`slh_dsa_impl!`) with a hash-family dispatch
 //! layer (`__hash_family_setup!` + seven per-construct sub-macros)
 //! and an `n`-keyed SHA-2 sub-macro (`__sha2_long_setup!`) — all
-//! evaluated at macro-expansion time so each variant monomorphises
-//! to one path with no runtime dispatch.
+//! evaluated at macro-expansion time, so no variant selects its hash
+//! family or its SHA-2 function at run time. `oxicrypt-sha` selects
+//! the implementation of the SHA-256 compression at run time, by the
+//! module's acceleration setting.
 //!
 //! Each parameter set lives in its own
-//! `pub mod slh_dsa_<family>_<level><s|f>` module. Shared base
-//! modules (ADRS, tweakable hashes, WOTS+, FORS, XMSS, hyper-tree,
-//! external API, KAT) are emitted **per-variant** by the macro so
+//! `pub mod slh_dsa_<family>_<level><s|f>` module. The shared layers
+//! (ADRS, tweakable hashes, WOTS+, FORS, XMSS, hyper-tree, external
+//! API) are emitted **per-variant** by the macro so
 //! every byte of parameter-set divergence has a single site
-//! inside the macro body.
+//! inside the macro body. The power-up self-tests are in `cast.rs`.
 //!
 //! # Approved services (per FIPS 205)
 //!
@@ -152,14 +154,12 @@
 //!   leave a copy in a stack slot the compiler did not elide.
 //! - The SHA2 digests arrive by value from `oxicrypt-sha` before they are
 //!   wrapped.
-//! - `oxicrypt-sha` does not wipe its own stack copies. `Sha256::update`
-//!   and `Sha512::update` copy each whole input block into a local
-//!   (`let mut fixed`) and each buffered block into another
-//!   (`let block = self.buffer`), as does finalization, and the portable
-//!   compression leaves its message schedule `w` on the stack. So the HMAC
-//!   blocks `SK.prf ^ ipad` and `SK.prf ^ opad` of `PRF_msg`, the final
-//!   block of `PRF`, which holds `SK.seed`, and the schedules derived from
-//!   them remain on the stack unwiped.
+//! - The SHA2 hash objects are finalized by value, so the move can leave a
+//!   copy of the object: its chaining state, which in `PRF_msg` is derived
+//!   from the HMAC key `SK.prf`, and the input bytes still in its buffer,
+//!   which in `PRF` include `SK.seed`. `oxicrypt-sha` wipes its block
+//!   buffer once it is compressed, and its message schedule and working
+//!   variables.
 //! - Unbound temporaries that carry index bytes: the `to_be_bytes()` and
 //!   `from_be_bytes([..])` values the address setters and getters build.
 //! - Scalar copies of secret-dependent values: the tree and leaf indices
@@ -179,13 +179,15 @@
 //! vector (FIPS 140-3 IG 10.3.A item 16; Note 29 requires one SHA2 and
 //! one SHAKE parameter set, Note 30 allows the lowest-height trees).
 //!
-//! The conditional self-test is the pairwise consistency test, in the
-//! form FIPS 140-3 IG 10.3.A Additional Comment 1 permits for FIPS 205:
-//! the last `2n` bytes of the private key, `PK.seed ‖ PK.root`, are
-//! compared with the `2n`-byte public key. It runs on every pair
-//! [`keygen`] or [`keygen_from_seed`] generates, before either half is
-//! returned. On a mismatch the seeds and both halves are wiped, the module
-//! enters its error state, and the call returns
+//! The conditional self-test is the pairwise consistency test of
+//! FIPS 140-3 IG 10.3.A Additional Comment 1. For FIPS 205 that comment
+//! allows a test limited to confirming that both halves hold the same
+//! `PK.seed`. This one compares `PK.root` as well: the last `2n` bytes of
+//! the private key, `PK.seed ‖ PK.root`, are compared with the `2n`-byte
+//! public key. It runs on every pair [`keygen`] or [`keygen_from_seed`]
+//! generates, before either half is returned. On a mismatch the seeds and
+//! both halves are wiped, the module enters its error state, and the call
+//! returns
 //! [`Error::ConditionalTestFailed`](oxicrypt_module::Error::ConditionalTestFailed)
 //! with the parameter set's name followed by ` pairwise consistency`.
 //!
@@ -215,9 +217,12 @@
 #![cfg_attr(not(feature = "parallel"), no_std)]
 #![forbid(unsafe_code)]
 // Cryptographic code requires pervasive index arithmetic, bitwise
-// operations, and controlled truncation that are safe by construction
-// (all indices are bounded by compile-time constants). Large stack
-// arrays are unavoidable for signature buffers in `no_std`.
+// operations, and controlled truncation. Indices are bounded by
+// compile-time constants. Two of those bounds are not in the types: the
+// context length is checked against 255 before it is used as an index, and
+// the callers of the helpers that index a signature slice cut it to the
+// constant length the helper expects. Large stack arrays are unavoidable
+// for signature buffers in `no_std`.
 #![allow(
     clippy::arithmetic_side_effects,
     clippy::indexing_slicing,
@@ -358,8 +363,9 @@ pub(crate) mod test_support {
     }];
 
     /// Brings the module out of `PowerOff` so that a test can call the
-    /// `*_internal` functions, which refuse until the self-tests have
-    /// started. A second call in the same process is a no-op.
+    /// `*_internal` functions, which refuse unless the module is
+    /// operational or the caller is the thread running the self-tests. A
+    /// second call in the same process changes nothing.
     pub(crate) fn start_module() {
         let _ = initialize_with_tests(UNSIGNED_TEST_BINARY, &[]);
         assert_eq!(require_self_test_started(), Ok(()));

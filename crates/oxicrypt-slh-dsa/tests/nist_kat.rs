@@ -3,16 +3,21 @@
 //! Vectors sourced from the NIST ACVP Server repository:
 //!   usnistgov/ACVP-Server @ 112690e8484dba7077709a05b1f3af58ddefdd5d
 //!
-//! Context wrapping: FIPS 205 §10.2 defines SLH-DSA.Sign(SK, M, ctx) as:
+//! Context wrapping: FIPS 205 §10.2.1 Algorithm 22, slh_sign(M, ctx, SK),
+//! builds
 //!   M' = toByte(0, 1) ‖ toByte(|ctx|, 1) ‖ ctx ‖ M
-//! followed by SLH-DSA.SignInternal(SK, M', addrnd).  The ACVP sigGen
-//! vectors record the raw message M before context wrapping.
-//! `sign_internal` / `verify_internal` implement SignInternal/VerifyInternal
-//! (take M' directly), so the tests prepend `[0x00, 0x00]` for empty ctx.
+//! and calls slh_sign_internal(M', SK, addrnd).  The ACVP sigGen vectors of
+//! the external interface record the raw message M before context wrapping;
+//! those of the internal interface record M'.
+//! `sign_internal` / `verify_internal` implement slh_sign_internal /
+//! slh_verify_internal (take M' directly), so the tests of the external
+//! vector prepend `[0x00, 0x00]` for its empty ctx.
 //!
 //! Test cases:
 //!   - keyGen  tgId=9,  tcId=81:  (skSeed, skPrf, pkSeed) → (pk, sk)
+//!   - keyGen  tgId=9,  tcId=82:  (skSeed, skPrf, pkSeed) → (pk, sk)
 //!   - sigGen  tgId=23, tcId=199: (sk, M) → signature (deterministic, empty ctx)
+//!   - sigGen  tgId=33, tcId=285: (sk, M') → signature (deterministic, internal interface)
 #![cfg(feature = "testing-interfaces")]
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::similar_names)]
 
@@ -28,8 +33,9 @@ const UNSIGNED_TEST_BINARY: &[oxicrypt_module::KatEntry] = &[oxicrypt_module::Ka
 }];
 
 /// Brings the module out of `PowerOff` so that a test can call the
-/// `*_internal` functions, which refuse until the self-tests have started.
-/// A second call in the same process is a no-op.
+/// `*_internal` functions, which refuse unless the module is operational or
+/// the caller is the thread running the self-tests. A second call in the same
+/// process changes nothing.
 fn start_module() {
     let _ = oxicrypt_module::initialize_with_tests(UNSIGNED_TEST_BINARY, &[]);
     assert_eq!(oxicrypt_module::require_self_test_started(), Ok(()));
@@ -115,9 +121,9 @@ fn nist_keygen_kat_2() {
 
 /// ACVP SLH-DSA-SHA2-256s sigGen: tgId=23, tcId=199 (deterministic, empty ctx).
 ///
-/// The ACVP `message` field is the raw M.  FIPS 205 §10.2 wraps it as
-/// M' = 0x00 ‖ 0x00 ‖ M before calling SignInternal.  `sign_internal`
-/// is SignInternal and receives M' directly.
+/// The ACVP `message` field is the raw M.  FIPS 205 §10.2.1 wraps it as
+/// M' = 0x00 ‖ 0x00 ‖ M before calling slh_sign_internal.  `sign_internal`
+/// is slh_sign_internal and receives M' directly.
 #[test]
 fn nist_siggen_kat() {
     start_module();

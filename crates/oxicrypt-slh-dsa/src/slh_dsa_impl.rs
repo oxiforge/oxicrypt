@@ -1,7 +1,7 @@
 //! Declarative macro generating a full SLH-DSA parameter-set
-//! implementation (FIPS 205 §9 internal primitives + §10.2 / §10.3
-//! external `ctx`-framing wrappers + power-up KAT) from a per-variant
-//! parameter tuple.
+//! implementation (FIPS 205 §9 internal primitives + §10.1 key
+//! generation + §10.2 / §10.3 external `ctx`-framing wrappers) from a
+//! per-variant parameter tuple. The power-up self-tests are in `cast.rs`.
 //!
 //! # Macro inputs
 //!
@@ -75,7 +75,8 @@
 //! (`ht_sign`) have genuine data dependencies and stay sequential.
 //! The intra-macro branches (hash family `sha2` vs `shake`;
 //! `n = 16` vs `n ∈ {24, 32}` SHA-2 sub-variants) are evaluated at
-//! instantiation time so each variant monomorphises to one path.
+//! macro-expansion time, so no variant selects its hash family or its
+//! SHA-2 function at run time.
 //!
 //! # Hash families
 //!
@@ -96,11 +97,12 @@
 //! and the `LONG_BLOCK`/`LONG_OUT`/`LONG_PAD` constants from the same
 //! sub-macro. `H_msg` MGF1-expands via a counter-block loop.
 //!
-//! The SHAKE arms encode FIPS 205 §11.1: every tweakable hash is
-//! `SHAKE256(prefix || ADRS || message, 8 · n)` with the full 32-byte
+//! The SHAKE arms encode FIPS 205 §11.1: `F`, `H`, `T_l` and `PRF` are
+//! `SHAKE256(PK.seed || ADRS || message, 8 · n)` with the full 32-byte
 //! ADRS — `__emit_adrs_compress!(shake)` returns a `Zeroizing` copy of
 //! all 32 address bytes — so `ADRS_COMPRESSED_LEN` is family-conditional (22 for
-//! sha2, 32 for shake). `H_msg` produces variable-length output in one
+//! sha2, 32 for shake). `PRF_msg` is `SHAKE256(SK.prf || opt_rand || M, 8 · n)`,
+//! with no address. `H_msg` produces variable-length output in one
 //! `Shake256::squeeze` call; no MGF1 wrapping is required because the
 //! XOF already provides arbitrary output length.
 
@@ -401,11 +403,9 @@ pub(crate) use __emit_prf;
 /// `PRF_msg(SK.prf, opt_rand, M)` — FIPS 205 §11.1 / §11.2.
 ///
 /// SHA-2 uses HMAC-`ShaLong` (HMAC-SHA-256 at n=16, HMAC-SHA-512
-/// truncated at n∈{24,32}). SHAKE uses plain concatenation through
-/// SHAKE-256: `SHAKE256(SK.prf ‖ opt_rand ‖ m_prefix ‖ msg, 8N)`. The
-/// SHA-2 path requires HMAC because SHA-2 lacks domain separation;
-/// SHAKE provides domain separation natively, so concatenation
-/// suffices — this is the FIPS 205 design choice.
+/// truncated at n∈{24,32}), as FIPS 205 §11.2 defines it. SHAKE uses plain
+/// concatenation through SHAKE-256, as §11.1 defines it:
+/// `SHAKE256(SK.prf ‖ opt_rand ‖ m_prefix ‖ msg, 8N)`.
 macro_rules! __emit_prf_msg {
     (sha2) => {
         /// `PRF_msg(SK.prf, opt_rand, M)` — FIPS 205 §11.2
@@ -502,12 +502,13 @@ macro_rules! __emit_h_msg {
         ) -> Result<HMsgOutput, Error> {
             const FORS_DIGEST_BYTES: usize = (K * A + 7) / 8;
             const TREE_BYTES: usize = (H - H_PRIME + 7) / 8;
-            // FIPS 205 §11.2: m = ⌈k·a/8⌉ + ⌈(h-h')/8⌉ + ⌈h'/8⌉.
+            // FIPS 205 §9: m = ⌈k·a/8⌉ + ⌈(h-h')/8⌉ + ⌈h'/8⌉.
             // The third term is `LEAF_BYTES = (H_PRIME + 7) / 8`, not a
             // constant 1. For H_PRIME ∈ {3, 4, 8} (128f/192f/256f and
             // 256s) this is 1 byte; for H_PRIME = 9 (128s and 192s) this
-            // is 2 bytes, and a 1-byte read would truncate the high bit of
-            // `leaf_idx` before masking.
+            // is 2 bytes, read big-endian. A 1-byte read would take the
+            // first byte, whose lowest bit is bit 8 of `leaf_idx`, as the
+            // whole index and lose bits 0 to 7, which are in the second.
             const LEAF_BYTES: usize = (H_PRIME + 7) / 8;
             const REQUIRED_BYTES: usize = FORS_DIGEST_BYTES + TREE_BYTES + LEAF_BYTES;
 
@@ -569,7 +570,7 @@ macro_rules! __emit_h_msg {
         ) -> Result<HMsgOutput, Error> {
             const FORS_DIGEST_BYTES: usize = (K * A + 7) / 8;
             const TREE_BYTES: usize = (H - H_PRIME + 7) / 8;
-            // FIPS 205 §11.1: m = ⌈k·a/8⌉ + ⌈(h-h')/8⌉ + ⌈h'/8⌉.
+            // FIPS 205 §9: m = ⌈k·a/8⌉ + ⌈(h-h')/8⌉ + ⌈h'/8⌉.
             // See SHA-2 arm above for the rationale.
             const LEAF_BYTES: usize = (H_PRIME + 7) / 8;
             const REQUIRED_BYTES: usize = FORS_DIGEST_BYTES + TREE_BYTES + LEAF_BYTES;
@@ -701,7 +702,7 @@ macro_rules! slh_dsa_impl {
         // `ADRS_COMPRESSED_LEN` is emitted by `__hash_family_setup!` —
         // 22 for SHA-2 (FIPS 205 §11.2), 32 for SHAKE (§4.2).
 
-        /// Address type tags (FIPS 205 §4 Table 2).
+        /// Address type tags (FIPS 205 §4.2).
         #[derive(Clone, Copy, PartialEq, Eq)]
         #[repr(u32)]
         pub(crate) enum AdrsType {
@@ -1306,7 +1307,7 @@ macro_rules! slh_dsa_impl {
             t(pk_seed, &pk_adrs, &roots[..], started)
         }
 
-        // ── XMSS (FIPS 205 §6.1) ────────────────────────────────────────
+        // ── XMSS (FIPS 205 §6) ──────────────────────────────────────────
 
         pub(crate) fn xmss_node(
             pk_seed: &[u8; N],
@@ -1404,7 +1405,7 @@ macro_rules! slh_dsa_impl {
             Ok(node)
         }
 
-        // ── Hyper-tree (FIPS 205 §6.2) ──────────────────────────────────
+        // ── Hyper-tree (FIPS 205 §7) ────────────────────────────────────
 
         /// Hyper-tree signature generation (FIPS 205 Algorithm 12),
         /// written into `out`, which is `HT_SIG_LEN` bytes of the
@@ -1550,9 +1551,9 @@ macro_rules! slh_dsa_impl {
         /// # Errors
         ///
         /// - [`Error::NotOperational`] unless the module is operational,
-        ///   checked again after the pairwise consistency test so that no
-        ///   pair is returned once another thread has put the module in its
-        ///   error state.
+        ///   checked again after the pairwise consistency test: no pair is
+        ///   returned when that check finds that another thread has put the
+        ///   module in its error state.
         /// - [`Error::AlgorithmRestricted`] when the active profile does not
         ///   admit this parameter set's key generation.
         /// - [`Error::RbgTooWeak`] when `rbg.strength_bits()` is below `8n`
@@ -1576,8 +1577,8 @@ macro_rules! slh_dsa_impl {
         /// Checks the strength of `rbg` against [`RBG_STRENGTH_BITS`], then
         /// draws `SK.seed`, `SK.prf` and `PK.seed` (FIPS 205 Algorithm 21
         /// lines 1 to 3) into `SK.seed ‖ SK.prf ‖ PK.seed`, the layout
-        /// Algorithm 18 takes. The buffer is a `Zeroizing`, dropped on
-        /// every exit, including when a draw fails.
+        /// Algorithm 18 takes. The buffer is a `Zeroizing`: it is returned
+        /// on success and dropped when a draw fails.
         fn draw_seeds<R: oxicrypt_module::Rbg>(
             rbg: &mut R,
         ) -> Result<Zeroizing<[u8; 3 * N]>, Error> {
@@ -1597,10 +1598,10 @@ macro_rules! slh_dsa_impl {
 
         /// Builds the pair from `seed` with Algorithm 18 and runs the
         /// pairwise consistency test before either half is returned; then
-        /// checks the module state again, so a pair is not returned once
-        /// another thread has put the module in its error state. Both
-        /// halves are assembled in `Zeroizing` staging buffers, dropped on
-        /// every exit; on success they are copied into the returned arrays.
+        /// checks the module state again, and returns no pair when that
+        /// check finds the module outside `Operational`. Both halves are
+        /// assembled in `Zeroizing` staging buffers, dropped on every
+        /// exit; on success they are copied into the returned arrays.
         /// The function takes the seed by value and wipes it in place as
         /// soon as the pair is assembled, and on a pairwise consistency
         /// failure wipes both halves in place, so the seed and the pair are
@@ -1704,11 +1705,12 @@ macro_rules! slh_dsa_impl {
             Ok((*pk, *sk))
         }
 
-        /// Body of [`keygen_internal_guarded`], run once its guard has
-        /// passed. Writes the pair directly into the caller's `Zeroizing`
-        /// staging buffers `pk` and `sk`; this function makes no other
-        /// copy of the private key. On an error their contents are
-        /// unspecified and the caller drops them.
+        /// Algorithm 18, for [`keygen_internal_guarded`] and
+        /// `keygen_checked`: `started` is the caller's proof that its own
+        /// state check passed. Writes the pair directly into the caller's
+        /// `Zeroizing` staging buffers `pk` and `sk`; this function makes
+        /// no other copy of the private key. On an error their contents
+        /// are unspecified and the caller drops them.
         fn keygen_internal_unguarded(
             xi: &[u8; 3 * N],
             pk: &mut Zeroizing<[u8; PK_LEN]>,

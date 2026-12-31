@@ -102,9 +102,9 @@ mod variant_tests {
         assert_eq!(LEN, 67);
     }
 
-    /// Best-effort wall-clock for one SHA2-256s keygen — the slowest
-    /// (tallest-tree) SHA-2 parameter set, where the WOTS+ chain sweep
-    /// dominates keygen cost. Gated on the `parallel` feature because it
+    /// Best-effort wall-clock for one SHA2-256s keygen, which builds one
+    /// XMSS tree of `2^H_PRIME = 256` leaves; the WOTS+ chain sweep
+    /// dominates its cost. Gated on the `parallel` feature because it
     /// needs `std::time` (the default build is `#![no_std]`); compare
     /// thread counts on the same parallel build to isolate the speedup:
     ///
@@ -128,7 +128,9 @@ mod variant_tests {
         let start = std::time::Instant::now();
         let (pk, _sk) = keygen_internal_guarded(&xi).unwrap();
         let elapsed = start.elapsed();
-        // Touch the output so the keygen is not optimized away.
+        // Always true, since `pk` is a `[u8; PK_LEN]`. It reads no output
+        // byte, so it does not stop the compiler from removing the key
+        // generation.
         assert_eq!(pk.len(), PK_LEN);
         let threads = std::env::var("RAYON_NUM_THREADS").unwrap_or_else(|_| "default".into());
         println!("SHA2-256s keygen_internal_guarded (RAYON_NUM_THREADS={threads}): {elapsed:?}");

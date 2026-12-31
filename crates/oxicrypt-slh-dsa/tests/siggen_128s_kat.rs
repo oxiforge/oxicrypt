@@ -6,8 +6,9 @@
 //!
 //! For H_PRIME=9 variants (128s, 192s in both families), the leaf-idx
 //! byte count of H_msg is ⌈9/8⌉=2. A constant 1, which is correct for
-//! 256s (H_PRIME=8) and the f-variants (H_PRIME ∈ {3,4}), truncates the
-//! high bit of leaf_idx here, and this vector then fails.
+//! 256s (H_PRIME=8) and the f-variants (H_PRIME ∈ {3,4}), reads only the
+//! first, most significant byte of leaf_idx here. For this vector that
+//! gives leaf index 238 in place of 229, so the test fails.
 
 #![cfg(feature = "testing-interfaces")]
 #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -20,8 +21,9 @@ const UNSIGNED_TEST_BINARY: &[oxicrypt_module::KatEntry] = &[oxicrypt_module::Ka
 }];
 
 /// Brings the module out of `PowerOff` so that a test can call the
-/// `*_internal` functions, which refuse until the self-tests have started.
-/// A second call in the same process is a no-op.
+/// `*_internal` functions, which refuse unless the module is operational or
+/// the caller is the thread running the self-tests. A second call in the same
+/// process changes nothing.
 fn start_module() {
     let _ = oxicrypt_module::initialize_with_tests(UNSIGNED_TEST_BINARY, &[]);
     assert_eq!(oxicrypt_module::require_self_test_started(), Ok(()));

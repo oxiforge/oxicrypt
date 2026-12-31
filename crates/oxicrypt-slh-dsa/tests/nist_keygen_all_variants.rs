@@ -1,12 +1,14 @@
-//! NIST ACVP-Server keyGen Known-Answer Tests for all 12 SLH-DSA variants.
+//! NIST ACVP-Server keyGen Known-Answer Tests for eleven of the twelve
+//! SLH-DSA variants, all but SLH-DSA-SHA2-256s.
 //!
 //! Source: usnistgov/ACVP-Server @ 112690e8484dba7077709a05b1f3af58ddefdd5d
 //!         gen-val/json-files/SLH-DSA-keyGen-FIPS205/internalProjection.json
 //!
-//! One (skSeed, skPrf, pkSeed) → (pk, sk) vector per variant, the first
-//! test case of each tgId. With the 256s vectors in `nist_kat.rs`, every
-//! FIPS 205 §11 Table 2 parameter set has a keygen known-answer test, so
-//! a macro arm that instantiates a set with another set's hash fails here.
+//! One (skSeed, skPrf, pkSeed) → (pk, sk) vector for each of the eleven, the
+//! first test case of its tgId. With the SHA2-256s vectors in `nist_kat.rs`,
+//! every FIPS 205 §11 Table 2 parameter set has a keygen known-answer test,
+//! so a macro arm that instantiates a set with another set's hash fails in
+//! one of the two files.
 
 #![cfg(feature = "testing-interfaces")]
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::similar_names)]
@@ -19,8 +21,9 @@ const UNSIGNED_TEST_BINARY: &[oxicrypt_module::KatEntry] = &[oxicrypt_module::Ka
 }];
 
 /// Brings the module out of `PowerOff` so that a test can call the
-/// `*_internal` functions, which refuse until the self-tests have started.
-/// A second call in the same process is a no-op.
+/// `*_internal` functions, which refuse unless the module is operational or
+/// the caller is the thread running the self-tests. A second call in the same
+/// process changes nothing.
 fn start_module() {
     let _ = oxicrypt_module::initialize_with_tests(UNSIGNED_TEST_BINARY, &[]);
     assert_eq!(oxicrypt_module::require_self_test_started(), Ok(()));
