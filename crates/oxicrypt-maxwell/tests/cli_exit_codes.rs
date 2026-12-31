@@ -1,15 +1,16 @@
 //! ISC-146: `maxwell parity` must not report success for having compared nothing.
 //!
-//! These drive the real `maxwell` binary rather than the library, because the
-//! defect being closed lived entirely in the CLI: `Verdict::ok()` is
-//! `failed == 0`, so an all-skip run was "ok" and `cmd_parity` exited zero. The
-//! library predicate is [`oxicrypt_maxwell::parity::Verdict::full_strength`];
-//! only running the binary proves the CLI actually exits on it.
+//! The parity cases drive the real `maxwell` binary rather than the library,
+//! because the exit code is decided in the CLI: `Verdict::ok()` is
+//! `failed == 0`, so an all-skip run is "ok" to that predicate. The library
+//! predicate for a complete run is
+//! [`oxicrypt_maxwell::parity::Verdict::full_strength`]; only running the binary
+//! proves the CLI actually exits on it.
 //!
-//! Every case here points `--datasets` at an empty temporary directory, so the
-//! whole file runs in milliseconds and needs no EA v1.1.8 bundle — it is
-//! meaningful on a CI runner that has no datasets, which is precisely the
-//! environment where the defect was invisible (#153).
+//! The parity cases point `--datasets` at a temporary directory without the
+//! reference datasets, and the restart cases are rejected before any analysis. So
+//! the file needs no EA v1.1.8 bundle and is meaningful on a CI runner that has no
+//! datasets (#153).
 
 // Test code: `expect`/`panic` on process spawn and fixture setup are deliberate
 // fatal-on-setup assertions — a harness that cannot start the binary has nothing
@@ -58,7 +59,7 @@ fn run_parity(tag: &str, optional: bool) -> (Option<i32>, String) {
     (out.status.code(), stdout)
 }
 
-/// The defect: an all-skip run exited zero, indistinguishable from a
+/// An all-skip run must exit non-zero, or it would be indistinguishable from a
 /// full-strength pass.
 #[test]
 fn parity_exits_non_zero_when_it_compared_nothing() {
@@ -95,7 +96,7 @@ fn parity_says_in_words_that_an_incomplete_run_is_not_evidence() {
     );
 }
 
-/// The opt-out is per-invocation and still refuses to call the run evidence.
+/// The opt-out accepts a partial run and still refuses to call it evidence.
 #[test]
 fn parity_opt_out_accepts_a_partial_run_but_does_not_call_it_evidence() {
     let (code, stdout) = run_parity("optout", true);
@@ -131,8 +132,8 @@ fn parity_opt_out_requires_the_exact_value_one() {
 
 /// The FAIL branch, end-to-end and cheaply: `check_one` verifies each dataset's
 /// SHA-256 provenance immediately after reading it and before any estimator runs,
-/// so a single junk byte under a reference filename produces `Outcome::Fail` in
-/// microseconds — no EA bundle and no multi-second estimation required.
+/// so a junk file under a reference filename produces `Outcome::Fail` with no EA
+/// bundle and no multi-second estimation required.
 #[test]
 fn parity_exits_non_zero_and_says_fail_when_a_dataset_does_not_match() {
     let dir = empty_datasets_dir("provenance");
@@ -203,16 +204,16 @@ fn parity_repeats_a_non_evidence_verdict_on_stderr() {
 // so there is no such test here rather than a green-looking one that has never
 // executed.
 //
-// What is covered instead: the three rejection tests below and above drive the real
+// What is covered instead: the three rejection tests below drive the real
 // binary through `cmd_restart` and prove it maps a decision to a non-zero exit;
 // `restart_verdict` itself is `#[must_use]` (so discarding it is a gate failure) and
 // its four branches are unit-tested in `main.rs`. The residual is the wiring for the
 // post-analysis verdict specifically. See #167 for the runtime blowup.
 
 /// A non-finite `H_I` must be rejected at parse. `nan` and `inf` both parse as
-/// f64 and pass a `< 0.0` test, so without this they reached the analysis, where
-/// every comparison against them is false and the gate rejects the data without
-/// being able to name a cause.
+/// f64 and pass a `< 0.0` test, so that test alone does not refuse them. In the
+/// analysis every comparison against a NaN is false, so the gate would reject the
+/// data whatever its entropy.
 #[test]
 fn restart_rejects_a_non_finite_initial_entropy() {
     let dir = empty_datasets_dir("nan");
@@ -238,10 +239,10 @@ fn restart_rejects_a_non_finite_initial_entropy() {
 }
 
 /// `restart_analysis`'s `# Panics` section states that the CLI rejects
-/// single-symbol matrices before calling. It did not: a constant matrix — what a
-/// stuck noise source produces — reached `simulate_bound` and tripped its debug
-/// assert, exiting 101 with no verdict at all. Fast, because the rejection
-/// happens before the analysis.
+/// single-symbol matrices before calling. A constant matrix — what a stuck noise
+/// source produces — would otherwise trip a debug assert in `simulate_bound` and
+/// exit 101 with no verdict. Fast, because the rejection happens before the
+/// analysis.
 #[test]
 fn restart_rejects_a_constant_matrix() {
     let dir = empty_datasets_dir("restart-constant");

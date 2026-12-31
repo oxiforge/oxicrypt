@@ -3,7 +3,7 @@
 //! This module reproduces the NIST `SP800-90B_EntropyAssessment` reference tool
 //! ("EA tool") v1.1.8 §5.2 chi-square tests (`cpp/iid/chi_square_tests.h`, with
 //! the `relEpsilonEqual` / `calc_proportions` / `divide` helpers from
-//! `cpp/shared/utils.h`) bit-for-bit, to within the pre-registered 1.0e-6
+//! `cpp/shared/utils.h`) to within the pre-registered 1.0e-6
 //! bits/estimator parity bound (`docs/estimator-parity-tolerances.md` — here the
 //! tolerance applies to the chi-square statistic `T` and the p-value, with the
 //! degrees of freedom matched exactly). Like the rest of `oxicrypt-maxwell` it is
@@ -39,19 +39,18 @@
 //! `chi_square_tests.h` (lines 53–370). The constants (`MACHEP`, `MAXLOG`,
 //! `MAXNUM`, `PI`, `big`, `biginv`, the `A`/`B`/`C` polynomial coefficient
 //! arrays, `MAXLGM`) are transcribed verbatim from lines 53–92. The C `static int
-//! sgngam` is threaded as a return value out of `cephes_lgam` rather than a
-//! global (it is consumed only by the `x < -34.0` recursion inside `cephes_lgam`
-//! itself, which the chi-square path never reaches, but it is preserved for
-//! fidelity). The convergence loops iterate to `MACHEP` relative tolerance
-//! exactly as written.
+//! sgngam` is a return value of `cephes_lgam` rather than a global (it sets the
+//! sign of the overflow sentinel; the chi-square path does not use it, and it is
+//! preserved for fidelity). The convergence loops iterate to `MACHEP` relative
+//! tolerance as in the C code, with an added cap on the iterations.
 //!
 //! ## Sentinel / overflow branches
 //!
 //! The EA tool's overflow / underflow branches (`lgam: OVERFLOW`, `igam:
 //! UNDERFLOW`, `igamc: UNDERFLOW`) print to `stderr` and return a sentinel. This
-//! module **returns the same sentinel without printing** (these branches are
-//! unreachable for the chi-square arguments `igamc(df/2, T/2)` produced by any
-//! real dataset — `df` and `T` are bounded and positive). The sentinel values
+//! module **returns the same sentinel without printing**. The `igamc` underflow
+//! is reached whenever `T` is very large for its `df`, as it is for strongly
+//! dependent data, and gives a p-value of `0.0`. The sentinel values
 //! match the EA tool: `cephes_lgam` overflow returns `sgngam * MAXNUM`,
 //! `cephes_igam` underflow returns `0.0`, `cephes_igamc` underflow returns `0.0`.
 //!
@@ -72,12 +71,12 @@
 //! the symbol value as an array index (`data[j]*alphabet_size + data[j+1]`). This
 //! module builds the same monotonic map — sorted distinct byte values →
 //! `0,1,2,…` — and remaps the data through it before BOTH the binary and
-//! non-binary tests. For the EA datasets the bytes are already contiguous from
-//! `0`, so the map is the identity, but it is required for correctness on
-//! arbitrary input: the binary path (`alphabet_size == 2`) treats the two symbol
-//! values as bit values `0`/`1` in its m-bit tuple histogram, so two distinct
-//! values that are NOT `{0,1}` (e.g. `{1,9}`) must be remapped first or the
-//! histogram indexes out of bounds (a fuzz-found panic, ISC-54).
+//! non-binary tests. For data already contiguous from `0` the map is the
+//! identity. It is required for correctness on arbitrary input: the binary path
+//! (`alphabet_size == 2`) treats the two symbol values as bit values `0`/`1` in
+//! its m-bit tuple histogram, so two distinct values that are NOT `{0,1}` (e.g.
+//! `{1,9}`) must be remapped first or the histogram indexes out of bounds
+//! (ISC-54).
 //!
 //! # Input convention
 //!
@@ -118,10 +117,10 @@
 //   own `(double)` casts; the `i32`/`usize`/`u32` casts are bounded by the
 //   dataset length and the small alphabet size.
 //
-// Style lints that fight the 1:1 form: `needless_bool` (the `if
+// Style lints that fight the 1:1 form: `if_not_else` (the `if
 // !relEpsilonEqual(...)` guard is transcribed verbatim from igamc),
-// `manual_slice_fill` / `sort_by_key` (the explicit per-element zero loop and the
-// `sort_by(expectation_order)` comparator mirror the C `for`/`sort` exactly).
+// `manual_slice_fill` / `unnecessary_sort_by` (the explicit per-element zero loop
+// and the `sort_by` comparators mirror the C `for`/`sort` exactly).
 #![allow(
     clippy::excessive_precision,
     clippy::approx_constant,
@@ -295,11 +294,10 @@ fn cephes_p1evl(x: f64, coef: &[f64], n: usize) -> f64 {
 /// `cephes_lgam` — logarithm of the gamma function (`chi_square_tests.h:130-236`).
 ///
 /// Returns `(lgam(x), sgngam)`. The C version mutates the `static int sgngam`
-/// flag; here it is threaded through the return value and through the recursive
-/// `x < -34.0` call, faithfully reproducing the C control flow. For the
-/// chi-square path the argument is always `>= 0.5` (it is `df/2`), so neither the
-/// negative-recursion nor the overflow branch is reached, but both are
-/// transcribed.
+/// flag; here it is returned beside the value, with the same result as the C
+/// control flow. For the chi-square path the argument is always `>= 0.5` (it is
+/// `df/2`), so neither the negative-recursion nor the overflow branch is reached,
+/// but both are transcribed.
 #[allow(
     // The bindings mirror the C names (p/q/u/w/z) and the float comparisons are
     // the EA tool's own; the goto-based control flow is rendered with a helper
@@ -316,7 +314,8 @@ fn cephes_lgam(x: f64) -> (f64, i32) {
 
     if x < -34.0 {
         let q = -x;
-        // Recursion modifies sgngam in C; we take the recursive sgngam below.
+        // Recursion modifies sgngam in C. The recursive sgngam is not used here:
+        // for q > 34 it is always 1, the value `sgngam` already holds.
         let (w, _w_sgngam) = cephes_lgam(q);
         let p = q.floor();
 
@@ -410,19 +409,17 @@ fn cephes_lgam(x: f64) -> (f64, i32) {
 /// (`chi_square_tests.h:238-272`).
 #[allow(clippy::float_cmp, clippy::many_single_char_names)]
 fn cephes_igam(a: f64, x: f64) -> f64 {
-    // Backstop iteration cap (ISC-54): the series converges for any finite
-    // a>0, x>0 in far fewer than ITER_CAP steps; the cap only ever fires on
-    // pathological finite input the non-finite guard below doesn't catch, and is
-    // invisible to every real chi-square statistic. EA's C loop is uncapped.
+    // Backstop iteration cap (ISC-54). The largest `a` a byte dataset can give
+    // is about 32640 (half of 65536 pair bins less 256 symbols), where the series
+    // converges in well under ITER_CAP steps. A much larger finite `a` can reach
+    // the cap and return an unconverged value. EA's C loop is uncapped.
     const ITER_CAP: u32 = 10_000;
 
-    // ISC-54 hardening: a non-finite (NaN/inf) argument can never satisfy the
-    // power-series convergence test below (`c / ans <= MACHEP` is false for
-    // NaN), so the loop would spin forever. The EA C tool is never fed such an
-    // argument (its datasets are non-empty), but this out-of-boundary tool must
-    // handle arbitrary input without hanging. `P(a, x)` is undefined for a
-    // non-finite statistic; return the conservative 0.0 sentinel (the same
-    // value the existing non-positive / underflow guards return).
+    // ISC-54 hardening: a NaN argument can never satisfy the power-series
+    // convergence test below (`c / ans <= MACHEP` is false for NaN), so the loop
+    // would run to its cap and return NaN. Return the 0.0 sentinel for any
+    // non-finite argument instead (the same value the non-positive / underflow
+    // guards return).
     if !a.is_finite() || !x.is_finite() {
         return 0.0;
     }
@@ -474,21 +471,19 @@ fn cephes_igam(a: f64, x: f64) -> f64 {
     clippy::similar_names
 )]
 fn cephes_igamc(a: f64, x: f64) -> f64 {
-    // Backstop iteration cap (ISC-54): the continued fraction converges for any
-    // finite a>0, x>0 well within ITER_CAP steps; the cap only guards against
-    // pathological finite input the non-finite guard below doesn't catch, and is
-    // invisible to every real chi-square statistic. EA's C loop is uncapped.
+    // Backstop iteration cap (ISC-54). The largest `a` a byte dataset can give
+    // is about 32640 (half of 65536 pair bins less 256 symbols), where the
+    // continued fraction converges in well under ITER_CAP steps. EA's C loop is
+    // uncapped.
     const ITER_CAP: u32 = 10_000;
 
-    // ISC-54 hardening: a non-finite (NaN/inf) argument can never satisfy the
-    // continued-fraction convergence test below (`t <= MACHEP` is false when `t`
-    // is NaN), so the loop would spin forever. Empty input to `chi_square_tests`
-    // produces a NaN chi-square statistic (0/0 proportions) that lands here; the
-    // EA C tool never sees this (its datasets are non-empty) but this
-    // out-of-boundary tool must not hang on arbitrary input. `Q(a, x)` is
-    // undefined for a non-finite statistic; return the conservative 1.0 sentinel
-    // (the same value the existing non-positive guard returns — a p-value of 1.0
-    // is the most permissive, "no evidence" answer).
+    // ISC-54 hardening: a NaN argument can never satisfy the continued-fraction
+    // convergence test below (`t <= MACHEP` is false when `t` is NaN), so the
+    // loop would run to its cap and return NaN. A non-empty dataset of fewer than
+    // ten samples gives a NaN goodness-of-fit statistic (its ten blocks are
+    // empty, so 0/0) that lands here. Return the 1.0 sentinel for any non-finite
+    // argument, the same value the non-positive guard returns. It is the
+    // permissive answer: a p-value of 1.0 passes the test.
     if !a.is_finite() || !x.is_finite() {
         return 1.0;
     }
@@ -752,8 +747,8 @@ fn goodness_of_fit_calc_observed(
     }
 }
 
-/// `binary_chi_square_independence` (`chi_square_tests.h:457-520`). `data` is the
-/// raw bit values (`0`/`1`). Returns `(score, df)`.
+/// `binary_chi_square_independence` (`chi_square_tests.h:457-520`). `data` is
+/// pre-mapped to `0`/`1`. Returns `(score, df)`.
 #[allow(
     // Counts/exponents are bounded by the dataset length; the f64 casts are the
     // EA tool's own (double) casts and the 1.0e-6 parity bound absorbs rounding.
@@ -837,8 +832,8 @@ fn chi_square_independence(data: &[u8], sample_size: usize, alph: usize) -> (f64
     (score, df as i32)
 }
 
-/// `binary_goodness_of_fit` (`chi_square_tests.h:560-594`). `data` is raw bit
-/// values. Returns `(score, df=9)`.
+/// `binary_goodness_of_fit` (`chi_square_tests.h:560-594`). `data` is pre-mapped
+/// to `0`/`1`. Returns `(score, df=9)`.
 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
 fn binary_goodness_of_fit(data: &[u8], sample_size: usize) -> (f64, i32) {
     let sublength = sample_size / 10;
@@ -932,30 +927,27 @@ pub struct ChiSquareResult {
 /// per byte).
 ///
 /// Dispatches the binary (`alphabet_size == 2`) and non-binary code paths exactly
-/// as the EA tool's `chi_square_tests`. The non-binary path pre-maps symbols to a
-/// contiguous `0..alphabet_size` range; the binary path decomposes nothing — it
-/// uses the raw byte bit values (`0`/`1`) directly.
+/// as the EA tool's `chi_square_tests`. Both paths take the symbols mapped to a
+/// contiguous `0..alphabet_size` range, so two-symbol data reaches the binary
+/// path as `0`/`1`.
 ///
 /// This function is **deterministic**: the same `data` always yields a
 /// bit-identical [`ChiSquareResult`].
 ///
 /// # Panics
 ///
-/// Does not panic on the EA datasets. Empty input yields `alphabet_size == 0`
-/// (treated as non-binary), zero-length proportions, and a degenerate but
-/// non-panicking result.
+/// Does not panic on the EA datasets. Empty input returns a degenerate result:
+/// zero statistics, zero degrees of freedom, p-values `1.0` and `passed` true.
 #[must_use]
 pub fn chi_square_tests(data: &[u8]) -> ChiSquareResult {
     let sample_size = data.len();
 
-    // ISC-54: empty input has no proportions to compute — `calc_proportions`
-    // would divide counts by `sample_size == 0`, producing NaN that propagates
-    // into the chi-square statistic and (before the cephes hardening) hung the
-    // p-value continued fraction. Return the documented degenerate result
-    // directly: zero statistics, zero df, and p-value 1.0 (the most permissive
-    // "no evidence against IID" answer), which passes the >= 0.001 verdict. The
-    // EA C tool is never run on an empty dataset; this guard makes the
-    // out-of-boundary tool well-defined on arbitrary input.
+    // ISC-54: empty input has no symbols, so each test would have one bin with an
+    // expected count of 0 and a statistic of 0/0, which is NaN. Return the
+    // documented degenerate result directly: zero statistics, zero df, and p-value
+    // 1.0 (the most permissive "no evidence against IID" answer), which passes the
+    // >= 0.001 verdict. The EA C tool is never run on an empty dataset; this guard
+    // makes the out-of-boundary tool well-defined on arbitrary input.
     if sample_size == 0 {
         return ChiSquareResult {
             independence_score: 0.0,
@@ -972,9 +964,8 @@ pub fn chi_square_tests(data: &[u8]) -> ChiSquareResult {
 
     // Map the present symbol values down to a contiguous `0..alph` range. EA
     // operates on `data.symbols`, which are already mapped; maxwell takes raw
-    // bytes. The map is monotonic and IDENTITY for already-0-based data (every
-    // real EA/collected dataset), so it never changes the EA-parity values — but
-    // it is REQUIRED for the binary path too: arbitrary input can have exactly
+    // bytes. The map is monotonic, and the identity for data contiguous from 0.
+    // It is REQUIRED for the binary path too: arbitrary input can have exactly
     // two DISTINCT values that are not {0,1} (e.g. {1,9}), which the binary
     // tuple/bin indexing assumes are bit values, indexing out of bounds without
     // this remap (ISC-54).
@@ -1038,11 +1029,10 @@ mod tests {
     /// Tolerance for textbook chi-square critical-value lookups.
     const TABLE_EPS: f64 = 1.0e-4;
 
-    /// ISC-54 regression: a non-finite chi-square statistic must NOT hang the
-    /// Cephes continued fraction / power series. Before the fix,
-    /// `chi_square_pvalue(NaN, k)` looped forever because the convergence test
-    /// `t <= MACHEP` is never true for NaN. The test would time out (not just
-    /// fail) on a regression; the assertion documents the intended sentinel.
+    /// ISC-54: a non-finite chi-square statistic or df returns the documented
+    /// sentinel from the Cephes routines. The convergence test `t <= MACHEP` is
+    /// never true for NaN, so without the guard the loop runs to its cap and
+    /// returns NaN, which fails the assertions.
     #[test]
     fn pvalue_non_finite_does_not_hang() {
         // igamc path (x large/NaN): returns the permissive 1.0 sentinel.
@@ -1054,9 +1044,8 @@ mod tests {
         assert_eq!(chi_square_pvalue(0.0, 0.0), 1.0);
     }
 
-    /// ISC-54 regression: empty input must return the documented degenerate
-    /// result without computing NaN proportions or hanging. Before the fix this
-    /// fed a NaN statistic into the p-value and hung.
+    /// ISC-54: empty input must return the documented degenerate result without
+    /// computing a NaN statistic.
     #[test]
     fn empty_input_is_degenerate_and_passes() {
         let r = chi_square_tests(&[]);
@@ -1073,7 +1062,6 @@ mod tests {
     /// (arbitrary input — e.g. {1,9}) must take the binary path WITHOUT indexing
     /// out of bounds, and must give the same result as the {0,1}-mapped data
     /// (the monotonic remap is what makes the binary tuple/bin indexing valid).
-    /// Fuzz-found: input `[1, 9]` panicked at the m-bit tuple histogram.
     #[test]
     fn binary_non_01_alphabet_matches_mapped() {
         // Repeat a fixed non-{0,1} two-symbol pattern; alph_size == 2.
@@ -1086,7 +1074,7 @@ mod tests {
         assert_eq!(r_raw.independence_score, r_mapped.independence_score);
         assert_eq!(r_raw.gof_score, r_mapped.gof_score);
         assert_eq!(r_raw.passed, r_mapped.passed);
-        // The minimal fuzz crash input itself: just must not panic.
+        // The two-byte case must not panic either.
         let _ = chi_square_tests(&[1u8, 9u8]);
     }
 

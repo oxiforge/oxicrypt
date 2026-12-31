@@ -1,8 +1,8 @@
 //! SP 800-90B §6.3.3 Markov min-entropy estimator (bitstring track).
 //!
 //! This module reproduces the NIST `SP800-90B_EntropyAssessment` reference tool
-//! ("EA tool") v1.1.8 Markov estimator (`cpp/non_iid/markov_test.h`)
-//! bit-for-bit, to within the pre-registered 1.0e-6 bits/estimator parity bound
+//! ("EA tool") v1.1.8 Markov estimator (`cpp/non_iid/markov_test.h`) to within
+//! the pre-registered 1.0e-6 bits/estimator parity bound
 //! (`docs/estimator-parity-tolerances.md`). Like the rest of `oxicrypt-maxwell`
 //! it is **outside the cryptographic boundary** — pure offline analysis tooling,
 //! `#![forbid(unsafe_code)]`, and it produces no security parameters.
@@ -59,9 +59,8 @@
 //!
 //! `markov_test.h` initializes `H_min = 128.0` and walks the six candidates in
 //! the table order above, keeping the running minimum (`if(tmp < H_min) …`).
-//! This module evaluates the same six candidates and takes the same minimum;
-//! the 1.0e-6 tolerance absorbs any ordering-of-`fmin` difference (none was
-//! observed — every reference value reproduces to floating-point noise).
+//! This module evaluates the same six candidates in the same order and keeps the
+//! same running minimum.
 //!
 //! # The 11-point reproduction
 //!
@@ -138,11 +137,11 @@ fn to_bitstring(symbols: &[u8], bits_per_symbol: u8) -> Vec<u8> {
 ///
 /// The EA tool asserts `len > 1` (a Markov model needs at least two symbols).
 /// Inputs too short to form a single transition are not part of the parity
-/// contract and never arise for the EA datasets (each has ≥ 1e6 bits). For
-/// robustness this implementation does not panic: with fewer than two bits no
+/// contract and never arise for the EA datasets (the shortest has 10,000 bits).
+/// For robustness this implementation does not panic: with fewer than two bits no
 /// transition counts accrue, every candidate path is guarded off, `H_min`
-/// remains `128.0`, and the estimate clamps to `1.0` — the same conservative
-/// "no usable estimate" upper bound the per-bit cap already enforces.
+/// remains `128.0`, and the estimate is `1.0`. That is the largest value the
+/// estimate can take, so for such an input it is no evidence of entropy.
 ///
 /// # Panics
 ///
@@ -183,7 +182,7 @@ fn markov_bits(bits: &[u8]) -> MarkovEstimate {
         while i < pairs {
             // i < len-1 keeps i and i+1 in bounds; .get() makes that total.
             let (Some(&b0), Some(&b1)) = (bits.get(i), bits.get(i.saturating_add(1))) else {
-                break; // unreachable on a valid walk; fail closed rather than panic.
+                break; // not reached while i < len-1; ends the walk instead of panicking.
             };
             if b0 == 0 {
                 c_0 = c_0.saturating_add(1);
@@ -399,8 +398,8 @@ mod tests {
     /// 128-step path has probability P_0 = P_1 = ½ (only the start bit carries
     /// any uncertainty; every transition is certain), giving total path entropy
     /// `−log2(½) = 1` bit, which §6.3.3 divides over the 128-step block:
-    /// `min_entropy = 1 / 128 = 0.0078125` bits/bit — the per-bit floor, NOT
-    /// full entropy.
+    /// `min_entropy = 1 / 128 = 0.0078125` bits/bit — close to zero, NOT full
+    /// entropy.
     #[test]
     fn alternating_bits_is_near_zero_entropy() {
         // 1-bit symbols: bytes are already 0/1. 0,1,0,1,... length 1000.
@@ -438,8 +437,8 @@ mod tests {
     }
 
     /// Empty / too-short input: no transition counts, every candidate guarded
-    /// off, H_min stays 128, estimate clamps to 1.0 (conservative upper bound),
-    /// no panic, no NaN.
+    /// off, H_min stays 128, estimate clamps to 1.0 (the largest value the
+    /// estimate can take), no panic, no NaN.
     #[test]
     fn too_short_input_is_sane() {
         for buf in [&[][..], &[0u8][..], &[1u8][..]] {

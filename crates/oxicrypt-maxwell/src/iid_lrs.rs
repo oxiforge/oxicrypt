@@ -1,19 +1,20 @@
-//! SP 800-90B §5.3 LRS (longest-repeated-substring) **IID test**.
+//! SP 800-90B §5.2.5 LRS (longest-repeated-substring) **IID test**.
 //!
 //! This module reproduces the NIST `SP800-90B_EntropyAssessment` reference tool
-//! ("EA tool") v1.1.8 §5.3 LRS test (`cpp/shared/lrs_test.h::len_LRS_test`, with
+//! ("EA tool") v1.1.8 §5.2.5 LRS test (`cpp/shared/lrs_test.h::len_LRS_test`, with
 //! `n_choose_2` from `cpp/shared/utils.h`). Like the rest of `oxicrypt-maxwell`
 //! it is **outside the cryptographic boundary** — pure offline analysis tooling,
 //! `#![forbid(unsafe_code)]`, and it produces no security parameters.
 //!
-//! # The §5.3 LRS IID test (NOT the §6.3.6 LRS estimator)
+//! # The §5.2.5 LRS IID test (NOT the §6.3.6 LRS estimator)
 //!
 //! Despite the shared name, this is a different test from the §6.3.6 LRS
 //! *min-entropy estimator* in [`crate::lrs`]:
 //!
-//! - The **§6.3.6 estimator** runs on the **bitstring track** and produces a
-//!   per-bit min-entropy value.
-//! - The **§5.3 IID test** (this module) runs on the **literal raw symbols**
+//! - The **§6.3.6 estimator** produces a min-entropy value: per bit on the
+//!   **bitstring track** ([`crate::lrs::lrs`]), or per symbol on the literal track
+//!   ([`crate::lrs::lrs_literal`]).
+//! - The **§5.2.5 IID test** (this module) runs on the **literal raw symbols**
 //!   (`len_LRS_test(data.symbols, …, "Literal")`, `iid_main.cpp:334`) and
 //!   produces a *pass/fail verdict* for the IID assumption.
 //!
@@ -48,21 +49,22 @@
 //! matching the permutation (§5.1) and chi-square (§5.2) modules' convention:
 //!
 //! - `W` is an **exact integer** (the max LCP).
-//! - `p_col` is an **exact f64 sum** of squared rational proportions.
+//! - `p_col` is an **f64 sum** of squared proportions. The EA tool accumulates the
+//!   same sum in `long double`.
 //! - `N = C(L − W + 1, 2)` is computed in **`i128`** (`L` up to ~1e6 ⇒ `N` up to
 //!   ~5e11; `i128` cannot overflow) and only then cast to `f64`.
 //!
-//! The only floating-point difference from the EA tool is the final
-//! `powf`/`ln_1p`/compare chain. Because the verdict is a threshold comparison
-//! that sits far from the boundary on stable datasets, the f64 evaluation
-//! reproduces the EA tool's pass/fail verdict (this is the L2
+//! The floating-point differences from the EA tool are the rounding of `p_col` and
+//! of the final `powf`/`ln_1p`/compare chain. Because the verdict is a threshold
+//! comparison that sits far from the boundary on stable datasets, the f64
+//! evaluation reproduces the EA tool's pass/fail verdict (this is the L2
 //! verdict-parity-on-stable-datasets contract, identical to permutation and
 //! chi-square). The reported `P_col` and `Pr(X ≥ 1)` are diagnostics; the
 //! load-bearing output is the boolean verdict.
 //!
 //! # Input convention
 //!
-//! Datasets are raw bytes, **one symbol per byte** (the EA convention; the §5.3
+//! Datasets are raw bytes, **one symbol per byte** (the EA convention; the §5.2.5
 //! test runs on the literal symbol alphabet). `L` is the byte count.
 
 // This module is a 1:1 transcription of the EA reference's `len_LRS_test` +
@@ -98,12 +100,13 @@ const fn n_choose_2(n: i128) -> i128 {
     (n.saturating_mul(n).saturating_sub(n)) / 2
 }
 
-/// The SP 800-90B §5.3 LRS IID-test result for a dataset.
+/// The SP 800-90B §5.2.5 LRS IID-test result for a dataset.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LrsIidResult {
     /// `p_col = Σ_v p_v²` — the per-symbol collision probability under the IID
     /// assumption (`Σ` over the 256 possible byte values; absent symbols
-    /// contribute 0). Bounded in `[1/k, 1]`.
+    /// contribute 0). For non-empty data over `k` distinct symbols it lies in
+    /// `[1/k, 1]` up to rounding; for empty input it is `0`.
     pub p_col: f64,
     /// `W` — the length of the longest repeated substring over the literal
     /// symbols (the max LCP value; `0` for inputs too short to repeat).
@@ -113,12 +116,12 @@ pub struct LrsIidResult {
     /// overlapping-substring pairs. Reported for diagnostics; the verdict is
     /// computed from the underflow-safe log form, not this value.
     pub pr_x_ge_1: f64,
-    /// `true` iff the data passes the §5.3 LRS IID test: `Pr(X ≥ 1) ≥ 1/1000`,
+    /// `true` iff the data passes the §5.2.5 LRS IID test: `Pr(X ≥ 1) ≥ 1/1000`,
     /// i.e. `log(0.999) ≥ N · log1p(−p_col^W)` (`lrs_test.h:715`).
     pub passed: bool,
 }
 
-/// Run the SP 800-90B §5.3 LRS IID test over `data` (raw bytes, one symbol per
+/// Run the SP 800-90B §5.2.5 LRS IID test over `data` (raw bytes, one symbol per
 /// byte), transcribing `lrs_test.h::len_LRS_test`.
 ///
 /// This function is **deterministic**: the same `data` always yields a
@@ -128,9 +131,12 @@ pub struct LrsIidResult {
 ///
 /// If `p_col` is effectively `1.0` (all one symbol — every collision has
 /// probability 1), the EA tool short-circuits to a guaranteed **pass** with
-/// `Pr(X ≥ 1) = 1.0` and `W = 0` (`lrs_test.h:629-639`). Empty / too-short input
-/// yields `W = 0`; with `p_col < 1` and `W = 0` the test passes trivially
-/// (`p_col^0 = 1`, `log1p(-1) = −∞`, and `log(0.999) ≥ −∞`).
+/// `Pr(X ≥ 1) = 1.0` (`lrs_test.h:629-639`). This function does the same and
+/// reports `W = 0`. Two or more symbols with no repeat yield `W = 0` and the test
+/// passes trivially (`p_col^0 = 1`, `log1p(-1) = −∞`, and `log(0.999) ≥ −∞`).
+///
+/// Empty input does not pass: there are no pairs (`N = 0`), the product
+/// `0 · −∞` is NaN, and the result is `passed == false` with a NaN `pr_x_ge_1`.
 ///
 /// # Panics
 ///
@@ -138,8 +144,8 @@ pub struct LrsIidResult {
 #[must_use]
 #[allow(
     // `data.len()` and the histogram counts fit u64 on supported targets; the
-    // f64 casts mirror the EA tool's own (long double) casts. `W as f64`/`W as
-    // i32` losslessly represent the small max-LCP value, and `N as f64` from
+    // f64 casts mirror the EA tool's own (long double) casts. `W as f64`
+    // losslessly represents the small max-LCP value, and `N as f64` from
     // i128 is the EA tool's `(long double)N` cast. The L2 verdict-parity bound
     // (threshold comparison far from the boundary) absorbs the f64-vs-long-double
     // rounding.
@@ -161,7 +167,8 @@ pub fn len_lrs_iid_test(data: &[u8]) -> LrsIidResult {
         }
     }
     let p_col = if l == 0 {
-        // No data: no collisions possible; treat as 0 so the test passes trivially.
+        // No data: avoid dividing by zero. The verdict below is then `false`,
+        // because `N` is 0 and `0 · −∞` is NaN.
         0.0
     } else {
         let denom = l as f64;
@@ -260,7 +267,7 @@ mod tests {
         assert!(r.passed, "all-one-symbol input passes the §5.3 LRS test");
     }
 
-    /// 3a. Oracle (IID direction): the bundled IID oracle passes the §5.3 test
+    /// 3a. Oracle (IID direction): the bundled IID oracle passes the §5.2.5 test
     /// (EA-verified). LRS is O(n) via SA-IS, so the full file is fine.
     #[test]
     fn oracle_iid_passes() {
@@ -276,7 +283,7 @@ mod tests {
         );
     }
 
-    /// 3b. Oracle (non-IID direction): the bundled non-IID oracle fails the §5.3
+    /// 3b. Oracle (non-IID direction): the bundled non-IID oracle fails the §5.2.5
     /// test (EA-verified).
     #[test]
     fn oracle_noniid_fails() {

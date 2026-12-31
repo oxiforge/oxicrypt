@@ -1,7 +1,7 @@
-//! SP 800-90B §6.3.8 **Lag prediction** min-entropy estimator (bitstring track).
+//! SP 800-90B §6.3.8 **Lag prediction** min-entropy estimator.
 //!
 //! This module reproduces the NIST `SP800-90B_EntropyAssessment` reference tool
-//! ("EA tool") v1.1.8 Lag predictor (`cpp/non_iid/lag_test.h`) bit-for-bit, to
+//! ("EA tool") v1.1.8 Lag predictor (`cpp/non_iid/lag_test.h`) to
 //! within the pre-registered 1.0e-6 bits/estimator parity bound
 //! (`docs/estimator-parity-tolerances.md`). It is the second of the four §6.3.7–
 //! §6.3.10 **prediction** estimators; the shared min-entropy formula they all
@@ -51,22 +51,23 @@
 //!
 //! # Input convention
 //!
-//! Datasets are raw bytes, **one symbol per byte**. The estimator runs on the
+//! Datasets are raw bytes, **one symbol per byte**. [`lag`] runs on the
 //! **bitstring track**: each symbol is decomposed MSB-first into its
 //! `bits_per_symbol` bits (`(symbol >> (w−1−j)) & 1`), exactly as the MCV
 //! bitstring track, collision, Markov, compression, t-Tuple, LRS, and MultiMCW
 //! estimators do, and the predictor runs over the binary alphabet (`k = 2`). This
-//! is the EA tool's controlling per-bit assessment
-//! (`lag_test(data.bsymbols, data.blen, 2, …)`); for 1-bit data
-//! `bsymbols == symbols`, so the EA tool's "Literal" line for binary data is the
-//! same computation. `bits_per_symbol` is clamped into `1..=8`.
+//! is the EA tool's per-bit assessment (`lag_test(data.bsymbols, data.blen, 2, …)`);
+//! for 1-bit data `bsymbols == symbols`, so the EA tool's "Literal" line for
+//! binary data is the same computation. `bits_per_symbol` is clamped into
+//! `1..=8`. For multi-bit data the EA tool also runs the raw symbols, which
+//! [`lag_literal`] reproduces.
 //!
 //! # The `len < 2` guard
 //!
-//! The EA tool asserts `L > 2` and makes `N = L − 1` predictions; with fewer than
-//! two samples there is no prediction to make. This is reproduced as
-//! [`LagEstimate::unavailable`]; it never arises for the EA datasets (each has
-//! ≥ 1e6 bits).
+//! With fewer than two samples there is no prediction to make (`N = L − 1`), and
+//! this module returns [`LagEstimate::unavailable`]. The EA tool asserts `L > 2`
+//! instead, so it refuses an input of two samples, which this module assesses.
+//! Neither case arises for the EA datasets (the shortest has 10,000 bits).
 
 // This module is a 1:1 transcription of the EA reference's lag_test (in the
 // straightforward per-lag form the reference documents as equivalent to its ring
@@ -93,11 +94,12 @@ use crate::prediction::{PredictionEstimate, prediction_estimate};
 /// The number of Lag sub-predictors (`D_LAG` in `lag_test.h`): lags `1 ..= 128`.
 const D_LAG: usize = 128;
 
-/// Minimum sample count to run the test: the EA tool asserts `L > 2`, i.e. at
-/// least 2 samples are needed to make any prediction (`N = L − 1`).
+/// Minimum sample count to run the test: 2 samples are needed to make any
+/// prediction (`N = L − 1`). The EA tool asserts `L > 2`, one more.
 pub const MIN_SAMPLES: usize = 2;
 
-/// One Lag (§6.3.8) prediction min-entropy result over the bitstring track.
+/// One Lag (§6.3.8) prediction min-entropy result: over the bitstring track from
+/// [`lag`], over the raw symbols from [`lag_literal`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LagEstimate {
     /// The shared prediction-estimate intermediates and result (`C`, `N`,
@@ -108,7 +110,7 @@ pub struct LagEstimate {
 
 impl LagEstimate {
     /// The "estimate did not run" sentinel, returned for inputs shorter than
-    /// [`MIN_SAMPLES`] bits. Never arises for the EA datasets (each has ≥ 1e6
+    /// [`MIN_SAMPLES`]. Never arises for the EA datasets (the shortest has 10,000
     /// bits).
     #[must_use]
     pub const fn unavailable() -> Self {
@@ -125,8 +127,9 @@ impl LagEstimate {
         }
     }
 
-    /// The per-bit Lag min-entropy in bits (the EA tool's "min entropy"), or
-    /// `-1.0` when the estimate could not run.
+    /// The Lag min-entropy in bits, per bit from [`lag`] and per symbol from
+    /// [`lag_literal`] (the EA tool's "min entropy"), or `-1.0` when the estimate
+    /// could not run.
     #[must_use]
     pub const fn min_entropy(&self) -> f64 {
         self.estimate.min_entropy
@@ -235,8 +238,8 @@ fn lag_core(data: &[u8], alph_size: u64) -> LagEstimate {
 /// # Behavior on degenerate input
 ///
 /// Fewer than [`MIN_SAMPLES`] bits returns [`LagEstimate::unavailable`]
-/// (min-entropy `-1.0`, the EA tool's could-not-run sentinel). Never arises for
-/// the EA datasets (each has ≥ 1e6 bits).
+/// (min-entropy `-1.0`). Never arises for the EA datasets (the shortest has
+/// 10,000 bits).
 ///
 /// # Panics
 ///
@@ -280,8 +283,9 @@ mod tests {
     use crate::parity::{REFERENCE_TABLE, resolve_datasets_dir};
 
     /// Cross-tool parity bound — the predictor counts (C, N, max_run_len) are
-    /// exact integers, but the shared p_local bisection + final log2 run in f64
-    /// here vs long double in the EA tool, so anchors are checked at 1e-6.
+    /// exact integers, but the function that the p_local bisection evaluates runs
+    /// in f64 here and in long double in the EA tool, so anchors are checked at
+    /// 1e-6.
     const PARITY_EPS: f64 = 1.0e-6;
 
     fn lag_of_file(name: &str) -> Option<LagEstimate> {
@@ -331,7 +335,7 @@ mod tests {
 
     /// Literal-track parity: `lag_literal` matches EA v1.1.8 "Literal Lag
     /// Prediction Estimate: min entropy" to within 1e-6 on every multi-bit
-    /// reference dataset (harvested 2026-06-16 via `ea_non_iid -i -a -v -v`).
+    /// reference dataset (reference values from `ea_non_iid -i -a -v -v`).
     /// Skips datasets absent on host.
     #[test]
     fn literal_parity_multibit() {

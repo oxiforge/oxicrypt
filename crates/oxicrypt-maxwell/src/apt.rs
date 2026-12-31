@@ -19,7 +19,7 @@
 //! where `qbinom(q, n, p)` is the smallest integer `k` such that the binomial
 //! CDF `P(X ≤ k; n, p) ≥ q` and `α = 2⁻ᵃ` is the cutoff-generating parameter
 //! (the probability that a source at exactly its claimed H trips the test —
-//! not the observed false-positive rate; see the Security Policy on ISC-125).
+//! not the observed false-positive rate; see `oxicrypt_entropy::health::Alpha`).
 //! `W` is **1024 for binary data** and **512 for non-binary data** (§4.4.2).
 //!
 //! ## CDF via the regularized incomplete beta function
@@ -38,23 +38,20 @@
 //! continued-fraction evaluation of the incomplete beta, with the standard
 //! `x < (a+1)/(a+b+2)` symmetry switch for continued-fraction convergence.
 //!
-//! # Precision (f64 sufficed — no escalation)
+//! # Precision
 //!
-//! The task spec mandates a self-correcting precision rule: implement in `f64`
-//! first, and only escalate (exact big-integer tails for integer `H`,
-//! extended precision for fractional `H`) if any reference point is off. **The
-//! `f64` incomplete-beta method reproduces all 11 reference points exactly**
-//! (see `tests`), so no precision escalation was needed for any row class.
-//! The continued fraction is iterated to a 3e-16 relative tolerance, and the
-//! `qbinom` search hardens against the last-ULP wobble by stepping back/forward
-//! one index around the bisection result until the exact smallest `k` with
-//! `CDF ≥ q` is pinned. The cutoff itself is an integer, so the only precision
-//! requirement is that the CDF land on the correct side of `q` at the boundary
-//! index — which it does on every reference point with margin.
+//! All arithmetic is `f64`. **The `f64` incomplete-beta method reproduces all 11
+//! reference points exactly** (see `tests`). The continued fraction is iterated to
+//! a 3e-16 relative tolerance, and the `qbinom` search hardens against the
+//! last-ULP wobble by walking down and then up from the bisection result until the
+//! computed CDF reaches `q` at `k` and not at `k - 1`. The cutoff itself is an
+//! integer, so the only precision requirement is that the CDF land on the correct
+//! side of `q` at the boundary index, which the exact cutoffs asserted for every
+//! reference point show.
 //!
 //! # Validation (the 11-point reproduction)
 //!
-//! From **SP 800-90B Table 2** (September 2025 final), `α = 2⁻²⁰`:
+//! From **SP 800-90B Table 2** (January 2018), `α = 2⁻²⁰`:
 //!
 //! | Track | W | H | C |
 //! |-------|------|-----|-----|
@@ -74,8 +71,8 @@
 //!
 //! # References
 //!
-//! - NIST SP 800-90B, §4.4.2 (Adaptive Proportion Test) and Table 2, September
-//!   2025 final.
+//! - NIST SP 800-90B, §4.4.2 (Adaptive Proportion Test) and Table 2, January
+//!   2018.
 //! - jent (jitterentropy-library) v3.7.0: `W = 512, H = 1, α = 2⁻³⁰ → 325`.
 //! - Press et al., *Numerical Recipes*, 3rd ed., §6.4 (`betai`/`betacf`).
 
@@ -87,9 +84,8 @@ const FPMIN: f64 = 1.0e-300;
 /// Recipes `EPS`, near `f64` machine epsilon).
 const EPS: f64 = 3.0e-16;
 
-/// Maximum continued-fraction iterations before bailing out. The incomplete
-/// beta converges in far fewer for the binomial parameters used here; the cap
-/// only bounds pathological inputs.
+/// Maximum continued-fraction iterations before bailing out. On reaching it the
+/// value computed so far is returned.
 const MAXIT: u32 = 2000;
 
 /// Lentz continued-fraction evaluation of the incomplete beta `I_x(a, b)`
@@ -177,8 +173,7 @@ fn betai(a: f64, b: f64, x: f64) -> f64 {
 }
 
 /// Natural log of the gamma function. `f64::ln_gamma` is unstable, so this
-/// uses the Lanczos approximation (g = 7, n = 9), accurate to ~15 digits for
-/// the positive real arguments the binomial CDF produces.
+/// uses the Lanczos approximation (g = 7, n = 9).
 fn lgamma(x: f64) -> f64 {
     // Lanczos coefficients (g = 7). Trimmed to f64-representable precision.
     const G: f64 = 7.0;
@@ -194,8 +189,8 @@ fn lgamma(x: f64) -> f64 {
         1.505_632_735_149_311_6e-7,
     ];
 
-    // Reflection for x < 0.5 keeps accuracy; binomial CDF args are >= 1, but
-    // this makes lgamma correct in general.
+    // For x < 0.5, apply the reflection formula. The binomial CDF passes only
+    // arguments of at least 1, so it does not take this branch.
     if x < 0.5 {
         // ln Γ(x) = ln(π / sin(πx)) − ln Γ(1 − x)
         let pi = core::f64::consts::PI;
@@ -235,9 +230,9 @@ fn binom_cdf(k: u32, n: u32, p: f64) -> f64 {
 
 /// `qbinom(q, n, p)`: the smallest integer `k` with `P(X ≤ k; n, p) ≥ q`.
 ///
-/// Bisection to bracket the quantile, then a one-step correction in each
-/// direction to absorb last-ULP wobble in the CDF — guaranteeing the exact
-/// smallest `k`, not merely one near it.
+/// Bisection to bracket the quantile, then a walk down and a walk up to absorb
+/// last-ULP wobble in the CDF, so that the computed CDF reaches `q` at the
+/// returned `k` and not at `k - 1`.
 fn qbinom(q: f64, n: u32, p: f64) -> u32 {
     let mut lo: u32 = 0;
     let mut hi: u32 = n;
@@ -271,10 +266,10 @@ fn qbinom(q: f64, n: u32, p: f64) -> u32 {
 /// `p = 2⁻ᴴ = 2^(−h_num / h_den)`, computed once in `f64`. The cutoff is
 /// `C = 1 + qbinom(1 − α, window, p)`.
 ///
-/// # Panics
+/// # Degenerate input
 ///
-/// Does not panic. `h_den == 0` is treated as `H = 0` (`p = 1`), giving the
-/// degenerate cutoff for a zero-entropy claim; callers pass non-zero `h_den`.
+/// `h_den == 0` is treated as `H = 0` (`p = 1`), giving the degenerate cutoff for
+/// a zero-entropy claim; callers pass non-zero `h_den`.
 #[must_use]
 pub fn apt_cutoff(window: u32, h_num: u32, h_den: u32, alpha_exp: u32) -> u32 {
     // p = 2^(-H) where H = h_num/h_den (bits). H = 0 (or h_den == 0) -> p = 1.

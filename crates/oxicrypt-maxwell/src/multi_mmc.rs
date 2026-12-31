@@ -1,10 +1,10 @@
 //! SP 800-90B §6.3.9 **MultiMMC (Multi Markov Model with Counting) prediction**
-//! min-entropy estimator (bitstring track).
+//! min-entropy estimator.
 //!
 //! This module reproduces the NIST `SP800-90B_EntropyAssessment` reference tool
 //! ("EA tool") v1.1.8 MultiMMC predictor (`cpp/non_iid/multi_mmc_test.h`,
 //! specifically its `binaryMultiMMCPredictionEstimate` fast path, which is the
-//! function the EA tool dispatches to for `alph_size == 2`) bit-for-bit, to
+//! function the EA tool dispatches to for `alph_size == 2`) to
 //! within the pre-registered 1.0e-6 bits/estimator parity bound
 //! (`docs/estimator-parity-tolerances.md`). It is the third of the four §6.3.7–
 //! §6.3.10 **prediction** estimators; the shared min-entropy formula they all
@@ -44,11 +44,10 @@
 //! sub-predictor is full, it **stops inserting new entries but keeps incrementing
 //! the counts of entries that already exist** — exactly the EA tool's
 //! `dictElems[d] < MAX_ENTRIES` guard around every entry creation. The bound is
-//! on `(context, next)` pairs, not bare contexts. With the binary datasets here
-//! the cap is never reached (`2 * 2^16` distinct pairs at the deepest predictor is
-//! far under 100k once you account for which contexts actually occur), but it is
-//! transcribed faithfully so the implementation is the predictor, not a
-//! data-specific shortcut.
+//! on `(context, next)` pairs, not bare contexts. For binary data only the
+//! deepest predictor can reach the cap: it has `2 * 2^16 = 131072` possible pairs,
+//! and the next one has 65536. It does reach the cap on the larger, near-uniform
+//! EA datasets, so the cap is part of the result there.
 //!
 //! ## The tie rule (matched from `binaryMultiMMCPredictionEstimate`)
 //!
@@ -57,13 +56,14 @@
 //! `1`**. This is consistent with the EA tool's generic `PostfixDictionary`
 //! (`in > curPrediction` on a tie → the larger symbol, i.e. `1`, wins).
 //!
-//! ## The "prefix not seen ⇒ stop deeper predictors" rule
+//! ## The "prefix not seen ⇒ no deeper prediction" rule
 //!
 //! When sub-predictor `d`'s context has never been seen as a prefix, it makes no
 //! prediction (does not touch the scoreboard) and — because a length-`(d+1)`
-//! context that has not occurred implies no longer context has either — all
-//! deeper predictors `> d` are skipped for this `i` as well (`found_x` gates the
-//! loop). On the first inner iteration `d == 0` always evaluates a prediction.
+//! context that has not occurred implies no longer context has either — no deeper
+//! predictor `> d` makes one for this `i` (`found_x` stays false). The loop still
+//! visits them to create their dictionary entries while the cap allows. On the
+//! first inner iteration `d == 0` always looks its context up.
 //!
 //! ## Ordering (matched from `binaryMultiMMCPredictionEstimate`)
 //!
@@ -90,24 +90,27 @@
 //!
 //! # Input convention
 //!
-//! Datasets are raw bytes, **one symbol per byte**. The estimator runs on the
+//! Datasets are raw bytes, **one symbol per byte**. [`multi_mmc`] runs on the
 //! **bitstring track**: each symbol is decomposed MSB-first into its
 //! `bits_per_symbol` bits (`(symbol >> (w−1−j)) & 1`), exactly as the MCV
 //! bitstring track, collision, Markov, compression, t-Tuple, LRS, MultiMCW, and
 //! Lag estimators do, and the predictor runs over the binary alphabet (`k = 2`).
-//! This is the EA tool's controlling per-bit assessment
+//! This is the EA tool's per-bit assessment
 //! (`multi_mmc_test(data.bsymbols, data.blen, 2, …)` → the binary fast path); for
 //! 1-bit data `bsymbols == symbols`, so the EA tool's "Literal" line for binary
-//! data is the same computation. `bits_per_symbol` is clamped into `1..=8`.
+//! data is the same computation. `bits_per_symbol` is clamped into `1..=8`. For
+//! multi-bit data the EA tool also runs the raw symbols, which
+//! [`multimmc_literal`] reproduces.
 //!
 //! # The `len <= 3` guard
 //!
 //! The EA tool asserts `L > 3` for the binary fast path (and the predictor makes
 //! `N = L − 2` predictions). This is reproduced as
-//! [`MultiMmcEstimate::unavailable`]; it never arises for the EA datasets (each
-//! has ≥ 1e6 bits). The init loop additionally reads up to `S[D_MMC]` (index 16),
-//! so this module only seeds the predictors it has enough samples for and clamps
-//! every dictionary access — no out-of-bounds, no panic, on any input length.
+//! [`MultiMmcEstimate::unavailable`]; it never arises for the EA datasets (the
+//! shortest has 10,000 bits). The init loop additionally reads up to `S[D_MMC]`
+//! (index 16), so this module only seeds the predictors it has enough samples for
+//! and clamps every dictionary access — no out-of-bounds, no panic, on any input
+//! length.
 
 // This module is a 1:1 transcription of the EA reference's
 // binaryMultiMMCPredictionEstimate (the alph_size==2 fast path that the bitstring
@@ -145,7 +148,8 @@ const MAX_ENTRIES: i64 = 100_000;
 /// `L > 3`, i.e. at least 4 samples (`N = L − 2`).
 pub const MIN_SAMPLES: usize = 4;
 
-/// One MultiMMC (§6.3.9) prediction min-entropy result over the bitstring track.
+/// One MultiMMC (§6.3.9) prediction min-entropy result: over the bitstring track
+/// from [`multi_mmc`], over the raw symbols from [`multimmc_literal`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MultiMmcEstimate {
     /// The shared prediction-estimate intermediates and result (`C`, `N`,
@@ -156,8 +160,8 @@ pub struct MultiMmcEstimate {
 
 impl MultiMmcEstimate {
     /// The EA tool's "estimate did not run" sentinel (`return -1.0`), returned
-    /// for inputs shorter than [`MIN_SAMPLES`] bits. Never arises for the EA
-    /// datasets (each has ≥ 1e6 bits).
+    /// for inputs shorter than [`MIN_SAMPLES`]. Never arises for the EA datasets
+    /// (the shortest has 10,000 bits).
     #[must_use]
     pub const fn unavailable() -> Self {
         Self {
@@ -173,8 +177,9 @@ impl MultiMmcEstimate {
         }
     }
 
-    /// The per-bit MultiMMC min-entropy in bits (the EA tool's "min entropy"),
-    /// or `-1.0` when the estimate could not run.
+    /// The MultiMMC min-entropy in bits, per bit from [`multi_mmc`] and per symbol
+    /// from [`multimmc_literal`] (the EA tool's "min entropy"), or `-1.0` when the
+    /// estimate could not run.
     #[must_use]
     pub const fn min_entropy(&self) -> f64 {
         self.estimate.min_entropy
@@ -328,7 +333,8 @@ fn multi_mmc_core(data: &[u8]) -> MultiMmcEstimate {
             let mut cur_prediction: u8 = 2; // sentinel "no prediction"
 
             // Only predict on the first round (d==0) or when the shorter prefix
-            // was found; otherwise this and all deeper predictors are skipped.
+            // was found; otherwise this and all deeper predictors make no
+            // prediction.
             if d == 0 || found_x {
                 let c0 = dict[d].get(cur_pattern, 0);
                 let c1 = dict[d].get(cur_pattern, 1);
@@ -489,8 +495,8 @@ fn multi_mmc_core_general(data: &[u8], alph_size: usize) -> MultiMmcEstimate {
 
     // --- Initialize MMC counts (step 4.a/4.b for the () case). ---
     // For predictor d (when d < N), context = data[0..=d] and seeded next =
-    // data[d+1]. The EA tool guards with `if(d < N)` (N = len-2), which is exactly
-    // when data[d+1] is in range (d+1 <= len-2 < len).
+    // data[d+1]. The EA tool guards with `if(d < N)` (N = len-2), which keeps
+    // data[d+1] in range (d+1 <= len-2 < len).
     for d in 0..D_MMC {
         if (d as u64) < n {
             let key: Vec<u8> = data[0..=d].to_vec();
@@ -512,7 +518,8 @@ fn multi_mmc_core_general(data: &[u8], alph_size: usize) -> MultiMmcEstimate {
         for d in 0..d_max {
             // The length-(d+1) context (data[i-d-1] ... data[i-1]).
             // Only resolve / predict on the first round (d==0) or when the shorter
-            // context was found; otherwise this and all deeper predictors skip.
+            // context was found; otherwise this and all deeper predictors make no
+            // prediction.
             let mut prediction: u8 = 0;
             if d == 0 || found_x {
                 let key: Vec<u8> = data[i - d - 1..i].to_vec();
@@ -602,7 +609,7 @@ pub fn multimmc_literal(symbols: &[u8]) -> MultiMmcEstimate {
 ///
 /// Fewer than [`MIN_SAMPLES`] bits returns [`MultiMmcEstimate::unavailable`]
 /// (min-entropy `-1.0`, the EA tool's could-not-run sentinel). Never arises for
-/// the EA datasets (each has ≥ 1e6 bits).
+/// the EA datasets (the shortest has 10,000 bits).
 ///
 /// # Panics
 ///
@@ -632,8 +639,9 @@ mod tests {
     use crate::parity::{REFERENCE_TABLE, resolve_datasets_dir};
 
     /// Cross-tool parity bound — the predictor counts (C, N, max_run_len) are
-    /// exact integers, but the shared p_local bisection + final log2 run in f64
-    /// here vs long double in the EA tool, so anchors are checked at 1e-6.
+    /// exact integers, but the function that the p_local bisection evaluates runs
+    /// in f64 here and in long double in the EA tool, so anchors are checked at
+    /// 1e-6.
     const PARITY_EPS: f64 = 1.0e-6;
 
     fn multi_mmc_of_file(name: &str) -> Option<MultiMmcEstimate> {

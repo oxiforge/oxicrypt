@@ -1,5 +1,6 @@
-//! `maxwell` — command-line driver for the SP 800-90B MCV min-entropy
-//! estimator and its NIST EA-tool parity harness.
+//! `maxwell` — command-line driver for the SP 800-90B min-entropy estimators,
+//! IID tests, restart analysis, screens and NIST EA-tool parity harness of
+//! `oxicrypt-maxwell`.
 //!
 //! This binary is **out of the cryptographic boundary** — pure offline
 //! analysis tooling. See the `oxicrypt-maxwell` crate docs for the algorithm,
@@ -21,21 +22,23 @@
 //! | `maxwell lrs <FILE> <BITS_PER_SYMBOL>` | §6.3.6 LRS estimate (bitstring) for one file |
 //! | `maxwell parity [--datasets <DIR>]` | Run the full EA-tool parity table (all estimators) |
 //! | `maxwell apt-table <ALPHA_EXP>` | SP 800-90B §4.4.2 APT cutoff grids at α = 2⁻ᵃ |
-//! | `maxwell gate --oe <DIR>` | SP 800-90B §6.3 per-OE reuse/acceptance gate |
+//! | `maxwell gate --oe <DIR>` | Per-OE reuse/acceptance gate (jitterentropy §6.3 recipe) |
 //! | `maxwell periodicity <FILE>` | FFT + autocorrelation periodicity screen (pilot acceptance) |
 //! | `maxwell iid-permutation <FILE>` | SP 800-90B §5.1 permutation testing battery (19-statistic IID test) |
 //! | `maxwell chi-square <FILE>` | SP 800-90B §5.2 chi-square IID tests (independence + goodness-of-fit) |
-//! | `maxwell lrs-iid <FILE>` | SP 800-90B §5.3 LRS (longest-repeated-substring) IID test |
+//! | `maxwell lrs-iid <FILE>` | SP 800-90B §5.2.5 LRS (longest-repeated-substring) IID test |
 //! | `maxwell iid-gate <FILE> <BITS_PER_SYMBOL>` | SP 800-90B §5 IID gate: §5 verdict + branch + per-bit routed + per-symbol assessed min-entropy |
 //!
 //! `parity` resolves its dataset directory from `--datasets`, else the
 //! `OXICRYPT_EA_DATA` environment variable, else
 //! `~/repos/SP800-90B_EntropyAssessment/bin`. It exits non-zero if any present
-//! dataset fails (absent datasets are skipped, not failures).
+//! dataset fails or any dataset is absent. `OXICRYPT_EA_DATA_OPTIONAL=1` accepts a
+//! run with absent datasets, and the verdict line then says that the run is not
+//! parity evidence.
 //!
 //! `gate` reads a `gate-results.json` sidecar from the OE directory (the four
-//! §6.3 min-entropy/sanity values, recorded from the entropy assessment) and
-//! exits zero only when all four §6.3 conditions hold.
+//! min-entropy/sanity values, recorded from the entropy assessment) and
+//! exits zero only when all four conditions hold.
 //!
 //! `periodicity` runs a lightweight FFT + autocorrelation periodicity screen on
 //! a raw dataset (one byte per sample) and exits non-zero if a dominant periodic
@@ -1394,10 +1397,10 @@ fn cmd_restart(args: &[String]) -> ExitCode {
         eprintln!("maxwell: H_I must be a real number");
         return ExitCode::FAILURE;
     };
-    // `nan` and `inf` parse successfully as f64 and pass a `< 0.0` test, so the
-    // nonnegativity check alone let a non-finite H_I reach the analysis, where
-    // every comparison against it is false and the validation gate rejects the
-    // data without being able to say why.
+    // `nan` and `inf` parse successfully as f64 and pass the `< 0.0` test below, so
+    // the nonnegativity check alone does not refuse them. In the analysis every
+    // comparison against a NaN H_I is false, so the validation gate would reject
+    // the data whatever its entropy.
     if !h_i.is_finite() {
         eprintln!("maxwell: H_I ({h_i}) must be finite");
         return ExitCode::FAILURE;
@@ -1424,11 +1427,10 @@ fn cmd_restart(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    // `restart_analysis`'s `# Panics` section says the CLI rejects degenerate
-    // matrices before calling. It did not: a constant 1,000,000-byte matrix — what
-    // a stuck noise source produces — reached `simulate_bound` and tripped its
-    // debug assert (exit 101, no verdict), while release builds silently computed
-    // a cutoff from `k_effective > k`. These two checks make that sentence true.
+    // `restart_analysis` requires its caller to reject degenerate matrices (see its
+    // `# Panics` section). A constant matrix — what a stuck noise source produces —
+    // trips a debug assert in `simulate_bound`, and a release build silently
+    // computes a cutoff that the observed alphabet does not support.
     if let Some(reason) = restart_input_rejection(alphabet_size(&data), h_i) {
         eprintln!("maxwell: {reason}");
         return ExitCode::FAILURE;
@@ -1491,30 +1493,13 @@ fn cmd_restart(args: &[String]) -> ExitCode {
     }
 }
 
-/// Print the closing verdict for a restart analysis and report whether the data
-/// is accepted as §3.1.4.2 validation evidence.
-///
-/// Split out from [`cmd_restart`] so the exit decision is reachable by a test:
-/// driving it through the binary would mean a 1,000,000-sample analysis, which
-/// runs for minutes and cannot sit in the suite.
-///
-/// The convention is `cmd_gate`'s and ISC-146's — a printed FAILED is a non-zero
-/// exit. Restart analysis is a CMVP submission artifact, so a caller scripting
-/// the evidence run must not have to parse stdout to learn it was rejected.
-///
-/// `validation_passed` already subsumes `sanity_passed` (§3.1.4.2 requires the
-/// sanity check to have held), so it alone is the decision; the bullets below
-/// exist to name *which* check rejected the data, and each is predicated on its
-/// own condition rather than on the combined verdict.
 /// Why a restart matrix must be refused before analysis, or `None` to proceed.
 ///
-/// [`restart_analysis`]'s `# Panics` section states that the CLI rejects
-/// degenerate matrices before calling. It did not: a constant 1,000,000-byte
-/// matrix — what a stuck noise source produces — reached `simulate_bound` and
-/// tripped its debug assert (exit 101, no verdict at all), while a release build
-/// silently computed a cutoff from `k_effective > k`. These two checks make that
-/// sentence true, and live here rather than inline so both are testable without a
-/// 1,000,000-sample analysis.
+/// [`restart_analysis`] requires its caller to reject degenerate matrices (see its
+/// `# Panics` section). A constant matrix — what a stuck noise source produces —
+/// trips a debug assert in `simulate_bound`, and a release build silently computes
+/// a cutoff that the observed alphabet does not support. The two checks live here
+/// rather than inline so both are testable without a 1,000,000-sample analysis.
 #[must_use]
 fn restart_input_rejection(alphabet: usize, h_i: f64) -> Option<String> {
     if alphabet <= 1 {
@@ -1540,6 +1525,21 @@ fn restart_input_rejection(alphabet: usize, h_i: f64) -> Option<String> {
     None
 }
 
+/// Build the closing verdict lines for a restart analysis and report whether the
+/// data is accepted as §3.1.4.2 validation evidence.
+///
+/// Split out from [`cmd_restart`] so the exit decision is reachable by a test:
+/// driving it through the binary would mean a 1,000,000-sample analysis, which
+/// runs for minutes and cannot sit in the suite.
+///
+/// The convention is `cmd_gate`'s and ISC-146's — a printed FAILED is a non-zero
+/// exit. Restart analysis is a CMVP submission artifact, so a caller scripting
+/// the evidence run must not have to parse stdout to learn it was rejected.
+///
+/// `validation_passed` already subsumes `sanity_passed` (§3.1.4.2 requires the
+/// sanity check to have held), so it alone is the decision; the bullets below
+/// exist to name *which* check rejected the data, and each is predicated on its
+/// own condition rather than on the combined verdict.
 #[must_use]
 fn restart_verdict(r: &RestartResult) -> (bool, Vec<String>) {
     if r.validation_passed {
@@ -1565,7 +1565,7 @@ fn restart_verdict(r: &RestartResult) -> (bool, Vec<String>) {
     // `partial_cmp` so the incomparable case is explicit rather than hidden in a
     // negation. `h_min < h_i / 2.0` would NOT be the complement: under a NaN both
     // it and the gate are false, printing a FAIL header with no cause beneath it —
-    // a verdict that names nothing. `cmd_restart` now rejects a non-finite H_I at
+    // a verdict that names nothing. `cmd_restart` rejects a non-finite H_I at
     // parse, so this is belt and braces; it stays because the header must never be
     // causeless.
     if !matches!(
@@ -1586,9 +1586,8 @@ fn verdict_mark(pass: bool) -> &'static str {
 }
 
 /// Index of the compression statistic (mirrors `permutation::COMPRESSION_IDX`,
-/// which is private). Retained as documentation of the slot index; compression
-/// is now computed and displayed like every other statistic, so it no longer
-/// drives any special-case display branch.
+/// which is private). Unused: it documents the slot index. Compression is
+/// computed and displayed like every other statistic.
 #[allow(dead_code)]
 const COMPRESSION_INDEX: usize = 18;
 
@@ -1626,7 +1625,7 @@ mod tests {
         assert!(line.contains("PASS") && line.contains("this run is parity evidence"));
     }
 
-    /// The defect #154 closes: nothing compared, yet reported as success.
+    /// A run that compared nothing must not be reported as success.
     #[test]
     fn parity_verdict_all_skip_is_rejected() {
         let (accepted, evidence, line) = parity_verdict(&verdict(0, 11, 0), 11, &["a", "b"], false);
@@ -1696,8 +1695,8 @@ mod tests {
 
     // ---- maxwell restart ----
 
-    /// The panic this closes: a constant matrix reached `simulate_bound` and
-    /// tripped `debug_assert!(k > 1)`, exiting 101 with no verdict.
+    /// A constant matrix must be refused before `simulate_bound`, whose
+    /// `debug_assert!` on `k > 1` would otherwise end the run with no verdict.
     #[test]
     fn restart_rejects_a_degenerate_alphabet() {
         let reason = restart_input_rejection(1, 0.9).expect("alphabet of one must be refused");
@@ -1755,7 +1754,7 @@ mod tests {
         assert!(lines.iter().any(|l| l.contains("PASS")), "{lines:?}");
     }
 
-    /// The defect this closes: `cmd_restart` printed FAILED and returned SUCCESS.
+    /// A failed validation gate must be rejected and must name the entropy cause.
     #[test]
     fn restart_verdict_rejects_a_failed_validation_gate() {
         let mut r = accepted_result();

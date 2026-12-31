@@ -1,15 +1,19 @@
 #![no_main]
-//! Fuzz target proving the `oxicrypt-maxwell` SP 800-90B estimator suite never
-//! panics on malformed or arbitrary input (ISC-54).
+//! Fuzz target that searches for malformed or arbitrary inputs on which the
+//! `oxicrypt-maxwell` SP 800-90B estimator suite panics (ISC-54).
 //!
 //! `oxicrypt-maxwell` is OUT OF the cryptographic boundary — pure offline
 //! analysis tooling — but it parses/consumes arbitrary byte streams (the EA
-//! datasets and, in production, real noise-source captures). Every public entry
-//! point documents "does not panic" and clamps/guards degenerate input; this
-//! target is the executable proof of that contract under libFuzzer mutation.
+//! datasets and, in production, real noise-source captures). The estimators
+//! clamp or guard most degenerate input. One case can panic: `multi_mcw` at
+//! width 1, on 4096 or more bytes when one of them is above 1. This target passes
+//! it unmasked bytes, so an input of that length can reach that panic, and a
+//! shorter one cannot. The target searches for others under libFuzzer mutation.
 //!
 //! The single target takes `data: &[u8]`, derives a `bits_per_symbol` in
-//! `1..=8` from the first byte, and drives every public estimator/test in turn.
+//! `1..=8` from the first byte, and drives the §5 tests, the §6.3 estimators, the
+//! IID gate and the independence analysis in turn. It does not call the
+//! periodicity screen, the restart analysis, the APT cutoffs or the gate parser.
 //! A panic (overflow, slice OOB, unwrap, divide-by-zero, unreachable, shift
 //! overflow) anywhere in the suite aborts the process and is reported by
 //! libFuzzer as a crash — i.e. a real bug in maxwell that must be fixed.
@@ -54,7 +58,7 @@ fuzz_target!(|data: &[u8]| {
     // --- §5.2 chi-square tests --------------------------------------------
     let _ = chi_square_tests(data);
 
-    // --- §5.3 LRS IID test + §6.3.5/6 t-Tuple/LRS -------------------------
+    // --- §5.2.5 LRS IID test + §6.3.5/6 t-Tuple/LRS -----------------------
     let _ = len_lrs_iid_test(data);
     let _ = lrs(data, bits);
     // Direct suffix-array longest-repeated-substring over the raw bytes.
@@ -72,11 +76,13 @@ fuzz_target!(|data: &[u8]| {
 
     // --- §5 IID gate (full integration) -----------------------------------
     // iid_gate internally runs permutation_test() with the full PERMS=10_000
-    // budget. The early-exit terminates clearly-non-IID / degenerate data in
-    // far fewer shuffles, but to keep the fuzzer's iteration rate high we only
-    // drive the full gate on SMALL inputs. Larger inputs already have every
-    // component above exercised individually, so no coverage is lost — only the
-    // top-level wiring is skipped for big buffers (documented in fuzz/README.md).
+    // budget. The early exit ends the run only when all 19 statistics are
+    // IID-consistent, so data that fails the test runs all 10_000 shuffles. To
+    // keep the fuzzer's iteration rate high we only drive the full gate on SMALL
+    // inputs. On larger inputs the tests and the bitstring-track estimators above
+    // still run one by one; the gate, the literal-track estimators it calls and
+    // the independence analysis do not. The literal MultiMCW predictor needs 4096
+    // symbols, so this target never runs it.
     if data.len() <= 512 {
         let _ = iid_gate(data, bits);
         // --- independence analysis (2D/3D min-entropy) --------------------
@@ -85,20 +91,20 @@ fuzz_target!(|data: &[u8]| {
         // control, and the claim gate — all on arbitrary small input. Gated to
         // small inputs alongside iid_gate: the pair-suite leg runs the full §6.3
         // predictor battery, already exercised individually above.
-        // Raw first: with arbitrary bytes and a small `bits` this now usually
-        // takes the width refusal, which is itself a path worth fuzzing.
+        // Raw first: with arbitrary bytes and a small `bits` this usually takes
+        // the width refusal, which is itself a path worth fuzzing.
         let _ = independence_analyze(data, bits, Some(0.5));
-        // Then masked into the declared width, so the analysis body keeps being
-        // fuzzed. Without this the refusal added in #152 would quietly become the
-        // only path this target reaches, and the encoder/histogram/suite coverage
+        // Then masked into the declared width, so that the analysis body is fuzzed
+        // at small widths too. Without this the refusal would be almost the only
+        // path this target reaches there, and the encoder/histogram/suite coverage
         // described above would be lost while the target still looked green.
         let mask = u8::try_from((1u16.wrapping_shl(u32::from(bits))).saturating_sub(1))
             .unwrap_or(u8::MAX);
         let masked: Vec<u8> = data.iter().map(|&s| s & mask).collect();
-        // Asserted, not discarded: this is now the ONLY call that reaches the
-        // analysis body, so if the mask or the `bits` derivation ever drifts, both
-        // calls take the refusal and the coverage described above silently vanishes
-        // while libFuzzer still reports green.
+        // Asserted, not discarded: at small widths this is in practice the only
+        // call that reaches the analysis body, so if the mask or the `bits`
+        // derivation ever drifts, both calls take the refusal and the coverage
+        // described above silently vanishes while libFuzzer still reports green.
         assert!(
             independence_analyze(&masked, bits, Some(0.5)).is_ok(),
             "masked input must fit the declared width"

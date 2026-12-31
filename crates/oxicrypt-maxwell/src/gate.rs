@@ -1,34 +1,41 @@
-//! SP 800-90B §6.3 per-OE entropy-source **reuse / acceptance gate**.
+//! Per-OE entropy-source **reuse / acceptance gate** (jitterentropy §6.3 recipe).
 //!
-//! This module encodes the four SP 800-90B §6.3 conditions that must all hold
-//! before a previously-analyzed entropy source's analysis may be **reused** on a
-//! new operational environment (OE) without a fresh full 90B assessment. It is
-//! **out of the cryptographic boundary** — pure offline acceptance tooling, like
-//! the rest of `oxicrypt-maxwell`, and `#![forbid(unsafe_code)]` at the crate
-//! level. It produces no security parameters; it renders an accept/reject
-//! decision over min-entropy values measured elsewhere.
+//! This module encodes the four conditions of the reuse recipe in chapter 6, §6.3
+//! of the jitterentropy (jent) v3.7.0 reference write-up, and applies them to one
+//! operational environment (OE). The recipe is for the Jitter RNG alone: it says
+//! when a user of the Jitter RNG in a new environment may rely on that write-up in
+//! place of a separate SP 800-90B analysis. It is not part of SP 800-90B, whose
+//! own §6.3 describes the estimators. The module is **out of the cryptographic
+//! boundary** — pure offline acceptance tooling, like the rest of
+//! `oxicrypt-maxwell`, and `#![forbid(unsafe_code)]` at the crate level. It
+//! produces no security parameters; it renders an accept/reject decision over
+//! min-entropy values measured elsewhere.
 //!
-//! # The §6.3 reuse recipe (the four conditions)
+//! # The reuse recipe (the four conditions)
 //!
-//! Per the NIST-reviewed §6.3 reuse recipe (transcribed from the jent v3.7.0
-//! reference write-up, ch. 6 §6.3 — see the constant docs below for the exact
-//! clause each threshold is taken from), to claim an existing analysis on a new
-//! platform **all four** of the following must hold:
+//! The recipe is for using the Jitter RNG in a particular environment and claiming
+//! that it satisfies SP 800-90B (see the constant docs below for the clause each
+//! threshold is taken from). Condition 4 is stricter than the recipe, which asks
+//! for at least 0.333 there: the gate refuses a restart rate of exactly 0.333.
+//! This gate accepts when **all four** of the following hold:
 //!
 //! 1. **Raw rate** `H_raw > 0.333` bit/delta.
-//! 2. **Restart sanity** — the §3.1.4.3 restart sanity check passes.
+//! 2. **Restart sanity** — the SP 800-90B §3.1.4.3 restart sanity check passes.
 //! 3. **Restart half-raw** — `min(H_restart_row, H_restart_col) >= 0.5 * H_raw`.
 //! 4. **Restart floor** — `min(H_restart_row, H_restart_col) > 0.333` bit/delta.
 //!
-//! Meeting all four means no new 90B analysis is needed for the OE. The
-//! min-entropy inputs are the **minimum over all applicable estimators** for
-//! each dataset (raw, restart-row, restart-col); the decision logic here is
-//! agnostic to *which* tool produced them.
+//! For the Jitter RNG, the write-up says that a user who meets these does not need
+//! a separate SP 800-90B analysis, because the write-up covers all other aspects
+//! of one. This gate checks only the four values it is given: it does not check
+//! which source they came from, or that an analysis covers the rest for that
+//! source. The min-entropy inputs are the **minimum over all applicable
+//! estimators** for each dataset (raw, restart-row, restart-col); the decision
+//! logic here is agnostic to *which* tool produced them.
 //!
 //! # Constants are transcribed, never recalled
 //!
 //! Every numeric threshold below is a named `const` carrying an inline citation
-//! to the exact §6.3 clause it was transcribed from. The decision logic refers
+//! to the exact recipe clause it was transcribed from. The decision logic refers
 //! only to these named constants — it never embeds a bare literal — so the
 //! threshold provenance is auditable against the source document.
 //!
@@ -38,48 +45,51 @@
 //! returns a [`GateDecision`]. It performs only real-valued comparisons and a
 //! boolean check; it allocates nothing and cannot panic. The CLI/ingestion
 //! layer ([`crate::gate::load_inputs`] and the `maxwell gate` subcommand)
-//! surfaces I/O and parse errors via `Result`, never panic.
+//! returns I/O and parse errors via `Result`.
 //!
 //! # Floats
 //!
-//! The §6.3 thresholds are min-entropy bit/delta values (e.g. `0.333`). These
+//! The recipe's thresholds are min-entropy bit/delta values (e.g. `0.333`). These
 //! are genuine real-valued comparisons in this out-of-boundary tool; `maxwell`
 //! already uses `f64` for estimates. The no-`f64` rule applies only to the
 //! in-boundary health-cutoff path and does **not** apply here.
 
 use std::path::Path;
 
-/// SP 800-90B §6.3 raw-rate acceptance floor, in bits per delta.
+/// Reuse-recipe raw-rate acceptance floor, in bits per delta.
 ///
-/// Transcribed from the §6.3 reuse recipe (jent v3.7.0 reference write-up,
-/// ch. 6 §6.3): *"raw noise on target → EA tool → rate **> 0.333 bit/delta**"*.
-/// The floor corresponds to the default oversampling rate `osr = 3`
-/// (`h_t = 1/osr = 0.333…`), as noted in the same clause
-/// (*"0.333 floor ↔ osr=3 default: h_t=1/osr"*).
-// SP 800-90B §6.3 / jent v3.7.0 §6.3 reuse recipe, condition (1).
+/// Transcribed from the reuse recipe (jent v3.7.0 reference write-up,
+/// ch. 6 §6.3), where the entropy rate that the SP 800-90B tool gives for the raw
+/// noise data *"must be above 0.333 bit of entropy per time delta"*.
+/// Arithmetically, 0.333 is 1/3 to three decimal places, which is `1/osr` for an
+/// oversampling rate `osr` of 3.
+// jent v3.7.0 §6.3 reuse recipe, condition (1).
 pub const RAW_RATE_FLOOR: f64 = 0.333;
 
-/// SP 800-90B §6.3 restart-rate acceptance floor, in bits per delta.
+/// Reuse-recipe restart-rate acceptance floor, in bits per delta.
 ///
-/// Transcribed from the §6.3 reuse recipe (jent v3.7.0 reference write-up,
-/// ch. 6 §6.3): *"… AND restart rate **> 0.333**"*. Numerically equal to
-/// [`RAW_RATE_FLOOR`] but kept as a distinct named constant because §6.3
+/// Transcribed from the reuse recipe (jent v3.7.0 reference write-up,
+/// ch. 6 §6.3), where the entropy assessment based on the restart data *"must be
+/// at least 0.333 bit of entropy per time delta"*. The gate is stricter: the rate
+/// must be above this value. The constant is numerically equal to
+/// [`RAW_RATE_FLOOR`] but kept as a distinct named constant because the recipe
 /// states it as a separate condition on the restart estimate.
-// SP 800-90B §6.3 / jent v3.7.0 §6.3 reuse recipe, condition (4).
+// jent v3.7.0 §6.3 reuse recipe, condition (4).
 pub const RESTART_RATE_FLOOR: f64 = 0.333;
 
-/// SP 800-90B §6.3 restart-vs-raw ratio: the restart estimate must be at least
-/// this fraction of the raw estimate.
+/// Reuse-recipe restart-vs-raw ratio: the restart estimate must be at least this
+/// fraction of the raw estimate.
 ///
-/// Transcribed from the §6.3 reuse recipe (jent v3.7.0 reference write-up,
-/// ch. 6 §6.3): *"min(row,col) rate ≥ **half** the raw rate"*. Encoded as the
-/// multiplicative factor applied to the raw rate.
-// SP 800-90B §6.3 / jent v3.7.0 §6.3 reuse recipe, condition (3) ("half").
+/// Transcribed from the reuse recipe (jent v3.7.0 reference write-up,
+/// ch. 6 §6.3), where the minimum of the row-wise and column-wise entropy rate
+/// *"must not be less than half of the entropy rate from measurement (1)"*, the
+/// raw rate. Encoded as the multiplicative factor applied to the raw rate.
+// jent v3.7.0 §6.3 reuse recipe, condition (3) ("half").
 pub const RESTART_HALF_RAW_FACTOR: f64 = 0.5;
 
-/// Which of the four §6.3 conditions a gate evaluation checks.
+/// Which of the four reuse-recipe conditions a gate evaluation checks.
 ///
-/// The order matches the §6.3 recipe enumeration.
+/// The order matches the recipe enumeration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Condition {
     /// (1) `H_raw > 0.333` bit/delta.
@@ -106,7 +116,7 @@ impl Condition {
     }
 }
 
-/// The four measured/observed inputs the §6.3 gate decides over.
+/// The four measured/observed inputs the reuse gate decides over.
 ///
 /// All min-entropy values are the **minimum over all applicable estimators**
 /// for that dataset (raw / restart-row / restart-col), in bits per delta.
@@ -124,12 +134,12 @@ pub struct GateInputs {
 }
 
 impl GateInputs {
-    /// The §6.3 restart estimate: the smaller of the row and column matrix
-    /// min-entropy values (`min(row, col)`).
+    /// The reuse recipe's restart estimate: the smaller of the row and column
+    /// matrix min-entropy values (`min(row, col)`).
     ///
-    /// Uses [`f64::min`], which propagates a comparison over the two finite
-    /// estimates; NaN inputs would propagate to a NaN result, which the
-    /// downstream `>`/`>=` comparisons treat as a (correct) failure.
+    /// Uses [`f64::min`], which returns the other operand when one of the two is
+    /// NaN: a single NaN restart estimate is ignored, and the result is NaN only
+    /// when both are.
     #[must_use]
     pub fn restart_min(&self) -> f64 {
         self.restart_row_min_entropy
@@ -137,10 +147,10 @@ impl GateInputs {
     }
 }
 
-/// The per-condition pass/fail breakdown of a §6.3 evaluation.
+/// The per-condition pass/fail breakdown of a reuse-recipe evaluation.
 ///
-/// Four bools by design: §6.3 has exactly four independent conditions, and the
-/// caller needs each one's pass/fail individually (to report *which* failed).
+/// Four bools by design: the recipe has exactly four independent conditions, and
+/// the caller needs each one's pass/fail individually (to report *which* failed).
 /// This is a result record, not a configuration flag-bag — the
 /// `struct_excessive_bools` heuristic does not apply.
 #[allow(clippy::struct_excessive_bools)]
@@ -169,18 +179,18 @@ impl ConditionResults {
     }
 }
 
-/// The outcome of a §6.3 gate evaluation: an overall verdict plus the
+/// The outcome of a reuse-gate evaluation: an overall verdict plus the
 /// per-condition breakdown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GateDecision {
-    /// `true` only when **all four** §6.3 conditions hold.
+    /// `true` only when **all four** recipe conditions hold.
     pub accept: bool,
     /// Per-condition pass/fail.
     pub conditions: ConditionResults,
 }
 
 impl GateDecision {
-    /// The conditions that failed, in §6.3 recipe order.
+    /// The conditions that failed, in recipe order.
     ///
     /// Empty when [`Self::accept`] is `true`.
     #[must_use]
@@ -197,7 +207,7 @@ impl GateDecision {
     }
 }
 
-/// Evaluate the four SP 800-90B §6.3 reuse conditions over `inputs`.
+/// Evaluate the four reuse-recipe conditions over `inputs`.
 ///
 /// Returns a [`GateDecision`] whose `accept` is `true` iff **all four**
 /// conditions hold. Pure, allocation-free, and panic-free: it performs only
@@ -216,13 +226,15 @@ impl GateDecision {
 ///
 /// # NaN handling
 ///
-/// If any min-entropy input is NaN, the `>`/`>=` comparisons against it are
-/// `false`, so the affected condition fails and the gate (correctly) rejects.
+/// If `raw_min_entropy` is NaN, or both restart estimates are, the `>`/`>=`
+/// comparisons against it are `false`, so the affected conditions fail and the
+/// gate rejects. A single NaN restart estimate does not cause a rejection:
+/// [`GateInputs::restart_min`] then returns the other one.
 #[must_use]
 pub fn evaluate(inputs: &GateInputs) -> GateDecision {
     let restart_min = inputs.restart_min();
 
-    // (1) raw rate above the §6.3 floor.
+    // (1) raw rate above the recipe's floor.
     let raw_rate = inputs.raw_min_entropy > RAW_RATE_FLOOR;
 
     // (2) restart §3.1.4.3 sanity check.
@@ -231,7 +243,7 @@ pub fn evaluate(inputs: &GateInputs) -> GateDecision {
     // (3) restart estimate at least half the raw estimate.
     let restart_half_raw = restart_min >= RESTART_HALF_RAW_FACTOR * inputs.raw_min_entropy;
 
-    // (4) restart estimate above the §6.3 floor.
+    // (4) restart estimate above the recipe's floor.
     let restart_rate = restart_min > RESTART_RATE_FLOOR;
 
     let conditions = ConditionResults {
@@ -247,14 +259,13 @@ pub fn evaluate(inputs: &GateInputs) -> GateDecision {
 
 // ── ingestion ───────────────────────────────────────────────────────────────
 
-/// File name of the per-OE §6.3 results sidecar the operator places in the OE
-/// directory.
+/// File name of the per-OE reuse-gate results sidecar the operator places in the
+/// OE directory.
 ///
-/// See [`load_inputs`] for the schema and the rationale for a structured
-/// sidecar (rather than scraping EA stdout).
+/// See [`load_inputs`] for the schema.
 pub const RESULTS_FILE: &str = "gate-results.json";
 
-/// An error raised while loading or parsing the §6.3 gate inputs.
+/// An error raised while loading or parsing the reuse-gate inputs.
 #[derive(Debug)]
 pub struct GateError(pub String);
 
@@ -266,12 +277,12 @@ impl std::fmt::Display for GateError {
 
 impl std::error::Error for GateError {}
 
-/// Load the four §6.3 gate inputs for an OE directory.
+/// Load the four reuse-gate inputs for an OE directory.
 ///
 /// The gate reads a small **`gate-results.json`** sidecar that the operator
-/// places in the OE directory after running the entropy assessment (the EA tool
-/// today; `maxwell` once the estimator suite is parity-complete — the gate is
-/// agnostic to which produced the numbers). The schema is:
+/// places in the OE directory after running the entropy assessment (with the EA
+/// tool or with `maxwell` — the gate is agnostic to which produced the numbers).
+/// The schema is:
 ///
 /// ```json
 /// {
@@ -284,9 +295,8 @@ impl std::error::Error for GateError {}
 ///
 /// All four keys are required. Each min-entropy value is the **minimum over all
 /// applicable estimators** for that dataset (the operator computes the min when
-/// recording the sidecar). The decision logic ([`evaluate`]) is decoupled from
-/// the assessment tool by design (per the §6.3 oracle-sequencing decision: EA
-/// now, `maxwell` once parity-complete, EA retained as a permanent cross-check).
+/// recording the sidecar). The decision logic ([`evaluate`]) does not depend on
+/// the assessment tool.
 ///
 /// # Errors
 ///
@@ -402,7 +412,7 @@ mod tests {
         }
     }
 
-    /// The cited constants must match the §6.3 recipe exactly.
+    /// The cited constants must match the reuse recipe exactly.
     #[test]
     fn constants_match_spec() {
         assert_eq!(RAW_RATE_FLOOR, 0.333, "§6.3 cond 1 floor");
@@ -424,9 +434,8 @@ mod tests {
 
     /// Condition (1): raw rate at/below the 0.333 floor ⇒ reject on RawRate.
     ///
-    /// Raw = 0.333 exactly (not strictly greater) trips cond 1. It also pulls
-    /// the restart values down to keep them valid relative to the (now-failing)
-    /// raw — but the binding failure asserted here is RawRate.
+    /// Raw = 0.333 exactly (not strictly greater) trips cond 1. The restart
+    /// values stay as in the all-pass tuple.
     #[test]
     fn raw_rate_at_floor_fails_cond1() {
         let mut i = all_pass();
@@ -487,8 +496,8 @@ mod tests {
     /// isolates cond 4.
     ///
     /// raw = 0.40 ⇒ half-raw threshold = 0.20; restart min = 0.333 (== floor,
-    /// not > floor ⇒ cond 4 fails) and 0.333 >= 0.20 ⇒ cond 3 passes. raw 0.40
-    /// > 0.333 ⇒ cond 1 passes.
+    /// not > floor ⇒ cond 4 fails) and 0.333 >= 0.20 ⇒ cond 3 passes.
+    /// raw 0.40 > 0.333 ⇒ cond 1 passes.
     #[test]
     fn restart_at_floor_fails_cond4_only() {
         let i = GateInputs {
@@ -511,7 +520,7 @@ mod tests {
         assert_eq!(d.failed(), vec![Condition::RestartRate]);
     }
 
-    /// `restart_min` takes the smaller of row/col (the §6.3 estimate).
+    /// `restart_min` takes the smaller of row/col (the recipe's estimate).
     #[test]
     fn restart_min_is_smaller_of_row_col() {
         let i = GateInputs {
@@ -526,7 +535,7 @@ mod tests {
         assert!(!d.conditions.restart_half_raw);
     }
 
-    /// NaN raw ⇒ all numeric conditions fail (no panic), gate rejects.
+    /// NaN raw ⇒ condition 1 fails (no panic), gate rejects.
     #[test]
     fn nan_raw_rejects_without_panic() {
         let mut i = all_pass();

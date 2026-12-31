@@ -28,9 +28,9 @@
 //!
 //! 1. `num_blocks = len / b`. If `num_blocks <= d` the EA tool warns and returns
 //!    `-1.0` (not enough data); this module returns
-//!    [`CompressionEstimate::insufficient_data`] with `min_entropy = -1.0`, and
-//!    the harness/CLI treats a negative result the way the EA tool does
-//!    (skipped, not a failure). The EA datasets all have far more than `d`
+//!    [`CompressionEstimate::insufficient_data`] with `min_entropy = -1.0`. The
+//!    parity harness reports a negative result as a mismatch, and the CLI prints
+//!    a notice and exits with a failure. Every EA dataset has more than `d`
 //!    blocks.
 //! 2. Build a dictionary of the last-seen block index over the first `d` blocks
 //!    (1-based: `dict[block] = i + 1`).
@@ -42,7 +42,7 @@
 //!    (`0.5907` is the EA tool's literal §6.3.4 constant [`SIGMA_SCALE`]).
 //! 5. `X̄' = X̄ − Z · σ̂ / sqrt(v)` where `Z = Φ⁻¹(0.995) =
 //!    2.5758293035489008` (the EA tool's `ZALPHA`, the same constant the MCV,
-//!    APT, and collision estimators use — [`crate::Z_995`]).
+//!    collision, LRS, and prediction estimators use — [`crate::Z_995`]).
 //! 6. Solve `com_exp(p) = X̄'` for the most-likely-symbol probability
 //!    `p ∈ [1/64, 1]` by the EA tool's bisection (`G`/`com_exp`,
 //!    `relEpsilonEqual` convergence, the documented invariant breaks, at most
@@ -53,16 +53,13 @@
 //!
 //! ## The `G` function and floating point
 //!
-//! `compression_test.h` evaluates `G` in `long double` (80-bit extended on
-//! x86_64) with Kahan compensated summation. Rust has no `long double`, so this
-//! module evaluates `G` in `f64`. The bisection's convergence test
-//! (`relEpsilonEqual` with `RELEPSILON = f64::EPSILON`) is an `f64`-relative
-//! comparison either way, so it bounds `pVal` to `X̄'` at `f64` precision
-//! regardless of the accumulator width. Empirically the `f64` `G` differs from
-//! the `long double` + Kahan `G` by < 1e-14 at the converged `p` on the short
-//! datasets and the resulting `entEst` reproduces every EA v1.1.8 reference
-//! value to < 1.3e-10 bits — far inside the 1.0e-6 parity bound. See the
-//! `docs/estimator-parity-tolerances.md` rationale.
+//! `compression_test.h` forms the terms of `G` in `long double` (80-bit extended
+//! on x86_64) and sums them in `double` with Kahan compensated summation. Rust
+//! has no `long double`, so this module evaluates `G` in plain `f64`. The
+//! bisection's convergence test (`relEpsilonEqual` with
+//! `RELEPSILON = f64::EPSILON`) compares `f64` values in both. The resulting
+//! `entEst` reproduces every EA v1.1.8 reference value within the 1.0e-6 parity
+//! bound of `docs/estimator-parity-tolerances.md`.
 //!
 //! # The 11-point reproduction
 //!
@@ -143,9 +140,9 @@ pub struct CompressionEstimate {
 
 impl CompressionEstimate {
     /// The EA tool's "not enough samples" return (`compression_test.h` prints a
-    /// warning and returns `-1.0` when `num_blocks <= d`). Surfaced as a
-    /// distinct sentinel so the harness/CLI can treat it the way the EA tool
-    /// does — `min_entropy < 0` means "skipped", not "zero entropy".
+    /// warning and returns `-1.0` when `num_blocks <= d`). Returned as a distinct
+    /// sentinel: `min_entropy < 0` means that no estimate was made, not that the
+    /// entropy is zero.
     #[must_use]
     pub const fn insufficient_data() -> Self {
         Self {
@@ -205,13 +202,12 @@ fn in_open_interval(x: f64, a: f64, b: f64) -> bool {
 
 /// `relEpsilonEqual(A, B, ABSEPSILON, RELEPSILON, 4)` from `shared/utils.h`:
 /// a relative-closeness test that falls back to an absolute or ULP comparison
-/// where the relative test would be nonsense. Transcribed exactly so the
-/// bisection converges on the same iteration the EA tool does.
+/// where the relative test would be nonsense. Transcribed branch for branch.
 #[allow(
     // The bit-pattern ULP comparison reads each f64's IEEE-754 encoding via
     // to_bits (the safe analogue of the EA tool's memcpy); the values compared
-    // are magnitudes (non-negative), so the unsigned subtraction below cannot
-    // wrap on the path that reaches it (a >= b is established first).
+    // are magnitudes (non-negative), and the swap below puts the smaller one in
+    // `a`, so `b_bits - a_bits` cannot wrap.
     clippy::similar_names,
     // The `a == b` fast-path is a deliberate exact-equality short-circuit
     // (it also catches equal infinities) inside this closeness predicate.
@@ -272,9 +268,10 @@ fn rel_epsilon_equal(a_in: f64, b_in: f64) -> bool {
 /// The §6.3.4 `G(z, d, num_blocks)` function from `compression_test.h`,
 /// evaluated in `f64`.
 ///
-/// The EA tool uses `long double` + Kahan summation here; this `f64` evaluation
-/// reproduces every reference `entEst` to < 1.3e-10 bits (see the module-level
-/// floating-point note). `underflowTruncate` matches the EA tool's early break
+/// The EA tool forms each term in `long double` and sums in `double` with Kahan
+/// compensation; this evaluation is plain `f64` and reproduces every reference
+/// `entEst` within the 1.0e-6 parity bound (see the module-level floating-point
+/// note). `underflowTruncate` matches the EA tool's early break
 /// when a tail term underflows to `<= 0`.
 #[allow(
     // The casts to f64 mirror the EA tool's own (double) casts; index variables
@@ -359,7 +356,7 @@ fn com_exp(p: f64, alph_size: u32, d: usize, num_blocks: usize) -> f64 {
 /// The EA tool returns `-1.0` (a warning, not an estimate) when there are not
 /// more than `d = 1000` blocks. This function returns
 /// [`CompressionEstimate::insufficient_data`] (`min_entropy = -1.0`) in that
-/// case. The EA datasets all have far more than `d` blocks.
+/// case. Every EA dataset has more than `d` blocks.
 ///
 /// # Panics
 ///
@@ -378,7 +375,7 @@ pub fn compression(symbols: &[u8], bits_per_symbol: u8) -> CompressionEstimate {
     // Counts are bounded by the slice length (fits usize); the casts to f64 are
     // the EA tool's own (double) casts and the 1.0e-6 parity bound absorbs the
     // rounding. Block indexing uses .get() so the access is total; the shift is
-    // by < BLOCK_BITS so it cannot overflow a u32.
+    // by < BLOCK_BITS so it cannot overflow a usize.
     clippy::cast_precision_loss,
     clippy::similar_names,
     // `len / BLOCK_BITS` is the intended whole-block count (SP 800-90B parses
@@ -699,9 +696,9 @@ mod tests {
     /// each distance is 1 (the previous block index), `log2(1) = 0`, giving
     /// X̄ = 0, σ̂ = 0, X̄' = 0. The bisection guard `com_exp(1/64) > 0` holds,
     /// the search drives p toward the high end (low entropy). The estimate must
-    /// be finite, non-negative, and well below 1 bit (a constant stream has
-    /// ~0 entropy). This exercises the full Found-p path on a degenerate input
-    /// without panicking.
+    /// be finite, non-negative, and below 1 bit, the value returned when no p is
+    /// found. This exercises the full Found-p path on a degenerate input without
+    /// panicking.
     #[test]
     fn all_zeros_low_entropy_no_panic() {
         // 2000 blocks * 6 bits = 12000 bits > d.

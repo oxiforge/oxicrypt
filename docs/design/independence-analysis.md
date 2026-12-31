@@ -21,9 +21,10 @@ triplets of adjacent symbols, each taken from one time delta (ISC-121). It serve
 > large numbers of time deltas are required: **at the very least 10,000,000** should be
 > collected for obtaining meaningful values."
 
-with the 1D formula stated as `Hmin(X) = −log₂(max Prob(X = ωᵢ))`, and the FFT ("rectangular
-spectrum = no dependencies") as the spectral complement — already shipped as
-`maxwell periodicity` (the FFT half of ISC-121).
+with the 1D formula stated as `Hmin(X) = −log₂(max Prob(X = ωᵢ))`, and the FFT ("an almost
+perfect rectangular distribution is seen", §4.1.1; §6.2 reads the absence of patterns as
+support for no dependencies) as the spectral complement — already shipped as `maxwell
+periodicity` (the FFT half of ISC-121).
 
 ## What this analysis is, and is not
 
@@ -55,22 +56,23 @@ reflect dependence. Three layers, in strength order:
    ensemble recovers overlapping's phase coverage while keeping each histogram's draws
    non-overlapping — and native overlapping is unavailable anyway once the suite leg exists
    (shared symbols corrupt the predictors).
-3. **The shuffled-baseline control:** every measured
-   value in legs 1–2 is paired with the same statistic computed on **deterministically
-   shuffled copies** of the input (maxwell's ISC-134 shuffle discipline — one documented
-   master seed, bit-reproducible). Shuffling preserves the marginal distribution and destroys
-   serial dependence, and — being same-n, same-alphabet — carries **identical finite-sample
-   bias**; it also neutralizes slow drift/nonstationarity confounds. The reviewer-facing
-   proximity evidence is the **measured-vs-null deficit**. Precedent: SP
-   800-90B §5's IID track is itself permutation testing — shuffle-to-build-a-null is
-   NIST-endorsed technique, not novelty. **Ensemble:** one shuffle is a single draw
-   from the null, not the null — the MCV legs use a **K = 10 shuffle ensemble** under the
-   master seed, reporting null mean ± spread (cheap histogram passes; the 4096-bin triplet
-   leg is exactly where the one-draw null is noisiest); the pair-suite leg pairs with a
-   **single** shuffled run, documented as a one-draw null (suite runtime bounds it; the suite
-   leg's gate is its absolute claim comparison, not its deficit). **Caveat carried in the
-   report wording:** a deficit (or FLAG) can be driven by benign nonstationary drift, not
-   only exploitable dependence — the FFT half and the reviewer decide which.
+3. **The shuffled-baseline control:** the plain tuple-MCV values and the pair-suite minimum
+   are compared with a null computed on **deterministically shuffled copies** of the input
+   (maxwell's ISC-134 shuffle discipline — one documented master seed, bit-reproducible). The
+   confidence-bound values and the 1-D suite have no null. Shuffling preserves the marginal
+   distribution and destroys serial dependence. For the MCV legs the null has the same n, the
+   same alphabet and the same statistic, minimum over phases included. The reviewer-facing
+   proximity evidence is the **measured-vs-null deficit**. Precedent: SP 800-90B §5's IID
+   track is itself permutation testing — shuffle-to-build-a-null is NIST-endorsed technique,
+   not novelty. **Ensemble:** one shuffle is a single draw from the null, not the null — the
+   MCV legs use a **K = 10 shuffle ensemble** under the master seed, reporting null mean ±
+   spread (cheap histogram passes; the 4096-bin triplet leg is exactly where the one-draw null
+   is noisiest); the pair-suite leg pairs with a **single** shuffled run at phase 0, where the
+   measured value is the minimum over both phases, documented as a one-draw null (suite
+   runtime bounds it; the suite leg's gate is its absolute claim comparison, not its deficit).
+   **Caveat carried in the report wording:** a deficit (or FLAG) can be driven by benign
+   nonstationary drift, not only exploitable dependence — the FFT half and the reviewer decide
+   which.
 
 **Gate (claim-anchored FLAG, engineering-not-spec):** with `--claim H` supplied, FLAG when
 `min(pair_suite_min/2, H₃_mcv/3) < H` → verdict + exit FAILURE (the `periodicity`

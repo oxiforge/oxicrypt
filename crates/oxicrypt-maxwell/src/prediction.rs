@@ -171,8 +171,8 @@ pub fn rel_epsilon_equal(
 /// fixed-point recurrence `x ← 1 + q·p^r·x^(r+1)` (`q = 1 − p`) to convergence,
 /// then return `log(1 − p·x) − log((r + 1 − r·x)·q) − (N + 1)·log(x)`.
 ///
-/// `p` must be in `(0, 1)` (the EA tool asserts `p >= 1/k` and `p < 1`); callers
-/// only ever pass values in that range.
+/// `p` must be in `(0, 1)` (the EA tool asserts `p > 0` and `p < 1`). Inside this
+/// crate `p` is at least `1/k`.
 #[must_use]
 pub fn prediction_estimate_function(p: f64, r: f64, n: f64) -> f64 {
     let q = 1.0 - p;
@@ -195,9 +195,8 @@ pub fn prediction_estimate_function(p: f64, r: f64, n: f64) -> f64 {
 /// `p_local` solving `prediction_estimate_function(p, max_run_len+1, N) = log(0.99)`
 /// over `p ∈ [ldomain, 1]`.
 ///
-/// Transcribes the EA tool's bisection loop byte-for-byte, including its
-/// invariant guards and cycle detection, so the returned `p` matches to the last
-/// few ULPs.
+/// Transcribes the EA tool's bisection loop step for step, including its
+/// invariant guards and cycle detection.
 #[allow(
     // The bisection deliberately compares floats for the cycle check (lastP == p)
     // and uses the reference's open/closed-interval guards; those exact branches

@@ -1,10 +1,9 @@
-//! SP 800-90B §6.3.10 **LZ78Y prediction** min-entropy estimator (bitstring
-//! track).
+//! SP 800-90B §6.3.10 **LZ78Y prediction** min-entropy estimator.
 //!
 //! This module reproduces the NIST `SP800-90B_EntropyAssessment` reference tool
 //! ("EA tool") v1.1.8 LZ78Y predictor (`cpp/non_iid/lz78y_test.h`, specifically
 //! its `binaryLZ78YPredictionEstimate` fast path, which is the function the EA
-//! tool dispatches to for `alph_size == 2`) bit-for-bit, to within the
+//! tool dispatches to for `alph_size == 2`) to within the
 //! pre-registered 1.0e-6 bits/estimator parity bound
 //! (`docs/estimator-parity-tolerances.md`). It is the last of the four §6.3.7–
 //! §6.3.10 **prediction** estimators and completes the SP 800-90B §6.3 non-IID
@@ -64,8 +63,8 @@
 //! every entry creation. This is one global cap, **not** a per-prefix-length cap
 //! (the distinction from MultiMMC's per-sub-predictor `MAX_ENTRIES`). The init
 //! loop seeds `B` entries, so `dict_elems` starts at `B = 16`. Because an entry is
-//! created (`= 1`) whenever a context is first encountered as a prefix, the cap
-//! genuinely bites on the EA datasets — once `dict_elems` reaches 65536 only the
+//! created (`= 1`) whenever a context is first encountered as a prefix, the cap is
+//! reached on most of the EA datasets — once `dict_elems` reaches 65536 only the
 //! already-known contexts keep counting, which is part of the predictor's
 //! behavior, not a data-specific shortcut.
 //!
@@ -110,24 +109,25 @@
 //!
 //! # Input convention
 //!
-//! Datasets are raw bytes, **one symbol per byte**. The estimator runs on the
+//! Datasets are raw bytes, **one symbol per byte**. [`lz78y`] runs on the
 //! **bitstring track**: each symbol is decomposed MSB-first into its
 //! `bits_per_symbol` bits (`(symbol >> (w−1−j)) & 1`), exactly as the MCV
 //! bitstring track and every other §6.3 estimator does, and the predictor runs
-//! over the binary alphabet (`k = 2`). This is the EA tool's controlling per-bit
+//! over the binary alphabet (`k = 2`). This is the EA tool's per-bit
 //! assessment (`LZ78Y_test(data.bsymbols, data.blen, 2, …)` → the binary fast
 //! path); for 1-bit data `bsymbols == symbols`, so the EA tool's "Literal" line
 //! for binary data is the same computation. `bits_per_symbol` is clamped into
-//! `1..=8`.
+//! `1..=8`. For multi-bit data the EA tool also runs the raw symbols, which
+//! [`lz78y_literal`] reproduces.
 //!
 //! # The `len <= B + 2` guard
 //!
 //! The EA tool asserts `L > B_len` and `L − B_len > 2` for the binary fast path
 //! (the predictor makes `N = L − B − 1` predictions). This is reproduced as
-//! [`Lz78yEstimate::unavailable`]; it never arises for the EA datasets (each has
-//! ≥ 1e6 bits). The init loop reads up to `S[B]` (index 16), so this module only
-//! seeds the predictors it has enough samples for and clamps every dictionary
-//! access — no out-of-bounds, no panic, on any input length.
+//! [`Lz78yEstimate::unavailable`]; it never arises for the EA datasets (the
+//! shortest has 10,000 bits). The init loop reads up to `S[B]` (index 16), which
+//! the guard keeps in range, and every dictionary index is masked to the table
+//! size, so no input length causes an out-of-bounds access or a panic.
 
 // This module is a 1:1 transcription of the EA reference's
 // binaryLZ78YPredictionEstimate (the alph_size==2 fast path that the bitstring
@@ -171,7 +171,8 @@ const MAX_DICTIONARY_SIZE: i64 = 65536;
 /// (`N = L − B_len − 1`).
 pub const MIN_SAMPLES: usize = B_LEN + 3;
 
-/// One LZ78Y (§6.3.10) prediction min-entropy result over the bitstring track.
+/// One LZ78Y (§6.3.10) prediction min-entropy result: over the bitstring track
+/// from [`lz78y`], over the raw symbols from [`lz78y_literal`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Lz78yEstimate {
     /// The shared prediction-estimate intermediates and result (`C`, `N`,
@@ -182,8 +183,8 @@ pub struct Lz78yEstimate {
 
 impl Lz78yEstimate {
     /// The EA tool's "estimate did not run" sentinel (`return -1.0`), returned
-    /// for inputs shorter than [`MIN_SAMPLES`] bits. Never arises for the EA
-    /// datasets (each has ≥ 1e6 bits).
+    /// for inputs shorter than [`MIN_SAMPLES`]. Never arises for the EA datasets
+    /// (the shortest has 10,000 bits).
     #[must_use]
     pub const fn unavailable() -> Self {
         Self {
@@ -199,8 +200,9 @@ impl Lz78yEstimate {
         }
     }
 
-    /// The per-bit LZ78Y min-entropy in bits (the EA tool's "min entropy"), or
-    /// `-1.0` when the estimate could not run.
+    /// The LZ78Y min-entropy in bits, per bit from [`lz78y`] and per symbol from
+    /// [`lz78y_literal`] (the EA tool's "min entropy"), or `-1.0` when the estimate
+    /// could not run.
     #[must_use]
     pub const fn min_entropy(&self) -> f64 {
         self.estimate.min_entropy
@@ -311,9 +313,9 @@ fn compressed_bit_symbols(data: &[u8], start: usize) -> u32 {
 /// prediction estimate, or [`Lz78yEstimate::unavailable`] when there are fewer
 /// than [`MIN_SAMPLES`] samples.
 ///
-/// The function is deterministic and does not panic (all dictionary indices are
-/// bounded by construction and the init loop only seeds prefixes it has samples
-/// for).
+/// The function is deterministic and does not panic (dictionary indices are masked
+/// to the table size, and the length check covers every sample the init loop
+/// reads).
 fn lz78y_core(data: &[u8]) -> Lz78yEstimate {
     let len = data.len();
     if len < MIN_SAMPLES {
@@ -366,9 +368,9 @@ fn lz78y_core(data: &[u8]) -> Lz78yEstimate {
         for j in (1..=B_LEN).rev() {
             let m = j; // prefix length
             // Mask the packed pattern to its low m bits: the m-tuple
-            // (S[i-m] ... S[i-1]). The BinaryDict's own mask is identical, but we
-            // mask here too so `context_seen` / addressing use the same value the
-            // EA tool's `curPattern &= (1<<j)-1` produces.
+            // (S[i-m] ... S[i-1]). The BinaryDict's own mask is identical; masking
+            // here too gives `ctx` the value that the EA tool's
+            // `curPattern &= (1<<j)-1` produces.
             let ctx = packed & ((1u32 << m) - 1);
             let d = &mut dict[m - 1];
 
@@ -585,7 +587,7 @@ fn lz78y_core_general(data: &[u8], alph_size: usize) -> Lz78yEstimate {
 ///
 /// Fewer than [`MIN_SAMPLES`] bits returns [`Lz78yEstimate::unavailable`]
 /// (min-entropy `-1.0`, the EA tool's could-not-run sentinel). Never arises for
-/// the EA datasets (each has ≥ 1e6 bits).
+/// the EA datasets (the shortest has 10,000 bits).
 ///
 /// # Panics
 ///
@@ -640,8 +642,9 @@ mod tests {
     use crate::parity::{REFERENCE_TABLE, resolve_datasets_dir};
 
     /// Cross-tool parity bound — the predictor counts (C, N, max_run_len) are
-    /// exact integers, but the shared p_local bisection + final log2 run in f64
-    /// here vs long double in the EA tool, so anchors are checked at 1e-6.
+    /// exact integers, but the function that the p_local bisection evaluates runs
+    /// in f64 here and in long double in the EA tool, so anchors are checked at
+    /// 1e-6.
     const PARITY_EPS: f64 = 1.0e-6;
 
     fn lz78y_of_file(name: &str) -> Option<Lz78yEstimate> {
@@ -763,7 +766,7 @@ mod tests {
     }
 
     /// Minimum-length input (exactly MIN_SAMPLES bits) runs without panic: this
-    /// exercises the init loop reading up to S[B_LEN] and the single prediction
+    /// exercises the init loop reading up to S[B_LEN] and the two predictions
     /// (N = L - B_LEN - 1 = 2).
     #[test]
     fn min_length_input_no_panic() {

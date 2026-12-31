@@ -11,15 +11,14 @@
 //! SP 800-90B §6.3.9 **MultiMMC prediction** min-entropy estimator (see
 //! [`multi_mmc`]), and the SP 800-90B §6.3.10 **LZ78Y prediction** min-entropy
 //! estimator (see [`lz78y`]) — which together complete the SP 800-90B §6.3
-//! non-IID estimator suite — all built on the shared [`prediction`] estimate
-//! machinery, and a parity
+//! non-IID estimator suite. The four prediction estimators (§6.3.7 to §6.3.10)
+//! share the [`prediction`] estimate machinery. The crate also holds a parity
 //! harness that checks all of these implementations against the NIST
 //! `SP800-90B_EntropyAssessment` reference tool ("EA tool"), version **1.1.8**.
-//! It is **outside the
-//! cryptographic
-//! boundary** — it is pure offline analysis tooling (like `acvp-harness`, `oxi`,
-//! and `benches`) and is `#![forbid(unsafe_code)]`. It does not change the
-//! in-boundary unsafe accounting and produces no security parameters.
+//! It is **outside the cryptographic boundary** — it is pure offline analysis
+//! tooling (like `acvp-harness`, `oxi`, and `benches`) and is
+//! `#![forbid(unsafe_code)]`. It does not change the in-boundary unsafe
+//! accounting and produces no security parameters.
 //!
 //! # The MCV estimator (SP 800-90B §6.3.1)
 //!
@@ -33,19 +32,18 @@
 //! H   = -log2(p_u)
 //! ```
 //!
-//! ## The `Z` constant — deviation from the task spec, documented
+//! ## The `Z` constant — full precision, not the rounded 2.576
 //!
-//! The task spec proposed `Z = 2.576`. The EA tool v1.1.8 in fact uses the
-//! full-precision inverse standard-normal CDF value **Φ⁻¹(0.995) =
-//! `2.5758293035489008`** (the 0.995 quantile, i.e. the upper bound of a
-//! two-sided 99% CI). Reproducing the EA reference values to the
+//! SP 800-90B §6.3.1 step 2 prints the rounded value `2.576`. The EA tool
+//! v1.1.8 uses the full-precision inverse standard-normal CDF value
+//! **Φ⁻¹(0.995) = `2.5758293035489008`** (the 0.995 quantile, i.e. the upper
+//! bound of a two-sided 99% CI). Reproducing the EA reference values to the
 //! pre-registered **1.0e-6 bits** parity bound (see
 //! `docs/estimator-parity-tolerances.md`) requires the full-precision
 //! constant: the rounded `2.576` diverges by ~2.4e-5 bits on `rand8_short`,
 //! which is ~24× over the bound. The full-precision constant reproduces all 11
-//! reference values to within floating-point noise (observed delta 0.0 on
-//! every dataset). The hand-verified `rand8_short` vector
-//! (`L=10000, mode_count=58, p_hat=0.0058, p_u=0.0077560937775866,
+//! reference values to within the parity bound. The hand-verified `rand8_short`
+//! vector (`L=10000, mode_count=58, p_hat=0.0058, p_u=0.0077560937775866,
 //! H=7.0104540377360411`) confirms `Z`: the `Z` implied by that `p_u` is
 //! `2.5758293035488586`, matching `Φ⁻¹(0.995)` to 13 significant digits.
 //!
@@ -67,23 +65,22 @@
 //! the EA datasets already store each symbol masked into the low bits of its
 //! byte; the implementation does not re-mask. `L` is the byte count.
 //!
-//! **An over-wide symbol is not harmless, and this paragraph used to say it was**
-//! ("would simply be counted as its own symbol"). What actually happens differs by
-//! track, and none of the three outcomes is benign:
+//! **An over-wide symbol is not harmless.** What happens differs by track, and
+//! none of the three outcomes is benign:
 //!
 //! - **Literal track** — densifies over the *observed* values, so an over-wide
-//!   symbol enlarges the alphabet and is counted as its own symbol. That inflates
-//!   the reported min-entropy: 4096 samples drawn from `0..16` with `0xC8` planted
-//!   every 37th measure `H_original = 3.7346` at `bits_per_symbol = 4`, against
-//!   `3.3025` for the same data masked into 4 bits — **+0.43 bits, +13%** — with no
-//!   warning and no value that looks out of range.
+//!   symbol enlarges the alphabet and is counted as its own symbol. That can
+//!   raise the reported min-entropy above that of the same data masked into the
+//!   declared width, with no warning and no value that looks out of range.
 //! - **Bitstring track** — does not densify at all. `to_bitstring` emits only
 //!   `(s >> (bits-1-j)) & 1` for `j < bits`, so `0xC8` at `bits = 4` silently
 //!   becomes `0x8`: the assessment is of masked data. That is the "silently
 //!   reinterpret the operator's dataset" behaviour [`independence`] refuses
 //!   precisely because it is worse for evidence provenance than refusing. It feeds
 //!   `H_bitstring`, and so `min(H_original, H_bitstring × word_size)` in
-//!   [`iid_gate`].
+//!   [`iid_gate`]. At `bits = 1` the bytes are used as they are, not masked, and
+//!   [`multi_mcw::multi_mcw`] panics on a byte other than 0 or 1 once the input has
+//!   4096 bytes.
 //! - **Tuple path ([`independence`])** — packs into a *fixed* `2^(k·bits)`
 //!   alphabet, so an over-wide symbol produces a code outside it, which the
 //!   histogram discards while the denominator still counts it: a min-entropy over
@@ -128,8 +125,8 @@ pub mod restart;
 /// Full-precision `Z` value used by the EA tool v1.1.8: Φ⁻¹(0.995), the upper
 /// bound of a two-sided 99% normal confidence interval.
 ///
-/// See the crate-level docs for why this is *not* the rounded `2.576` from the
-/// task spec — the rounded value misses the 1.0e-6 parity bound.
+/// See the crate-level docs for why this is *not* the rounded `2.576` that
+/// SP 800-90B §6.3.1 prints — the rounded value misses the 1.0e-6 parity bound.
 pub const Z_995: f64 = 2.575_829_303_548_901;
 
 /// One MCV min-entropy estimate (one track: literal or bitstring).
@@ -157,11 +154,11 @@ pub struct McvResult {
     pub bitstring: Option<McvEstimate>,
 }
 
-/// Compute the MCV min-entropy estimate over an arbitrary symbol slice.
+/// Compute the MCV min-entropy estimate from a mode count and a sample count.
 ///
-/// `counts` indexes by symbol value; `alphabet_len` is the number of distinct
-/// symbol values the histogram spans (its slot count). Returns sane,
-/// non-panicking values for empty input.
+/// `mode_count` is the number of occurrences of the most frequent symbol value
+/// and `total` is the number of samples `L`. Returns sane, non-panicking values
+/// for `total == 0`.
 ///
 /// # Behavior on degenerate input
 ///
@@ -285,14 +282,16 @@ pub fn mcv(symbols: &[u8], bits_per_symbol: u8) -> McvResult {
 /// translated"*).
 ///
 /// Returns the translated symbols and `alph_size` = the count of distinct symbol
-/// values present. The §6.3 **literal track** of the prediction estimators
-/// (MultiMCW / Lag / MultiMMC / LZ78Y) sizes its per-symbol tables by `alph_size`
-/// and indexes them by symbol value, so a dense alphabet is required for correct
-/// indexing; the t-Tuple / LRS suffix-array core is alphabet-agnostic but takes
-/// the same distinct count for its entropy bound. The §6.3 estimates depend only
-/// on the symbols' **equality structure** and the alphabet size — both preserved
-/// by any bijection — so a first-seen → next-index mapping reproduces the EA
-/// "Literal" values exactly (verified ≤1e-6 by the parity harness).
+/// values present. The §6.3 **literal track** of the MultiMCW and Lag prediction
+/// estimators uses it. MultiMCW sizes its per-symbol tables by `alph_size` and
+/// indexes them by symbol value, so it needs a dense alphabet for correct
+/// indexing. Lag compares symbols for equality and uses `alph_size` in the final
+/// estimate alone. Those two estimates depend only on the symbols' **equality
+/// structure** and the alphabet size — both preserved by any bijection — so a
+/// first-seen → next-index mapping reproduces the EA "Literal" values (checked to
+/// ≤1e-6 by the literal-track parity tests in [`lag`] and [`multi_mcw`]).
+/// MultiMMC and LZ78Y also depend on the order of the values and use
+/// [`value_sorted_alphabet`] instead.
 ///
 /// The dense index of the `k`-th distinct value is `k-1` (`0..256`); the largest
 /// possible index is `255` (256 distinct byte values), so it always fits `u8`.
@@ -332,11 +331,11 @@ pub(crate) fn dense_alphabet(symbols: &[u8]) -> (Vec<u8>, usize) {
 /// (`in > curPrediction` in the EA tool's `PostfixDictionary` and in this crate's
 /// `PostfixDict::increment_postfix`), so the dense labels must preserve the raw
 /// values' *ordering*, not merely their equality structure. A first-seen remap
-/// ([`dense_alphabet`]) reorders ties and shifts the EA `C` count (empirically a few
-/// predictions per million on `normal`); the value-sorted remap is order-preserving,
-/// so "larger raw value wins" maps to "larger dense index wins" and the EA tie-break
-/// is reproduced exactly. The other literal-track estimators (MultiMCW, Lag, t-Tuple,
-/// LRS) are bijection-invariant and may use either helper.
+/// ([`dense_alphabet`]) reorders ties and can shift the EA `C` count; the
+/// value-sorted remap is order-preserving, so "larger raw value wins" maps to
+/// "larger dense index wins" and the EA tie-break is reproduced exactly. The other
+/// literal-track estimators (MultiMCW, Lag, t-Tuple, LRS) are bijection-invariant
+/// and may use either helper.
 ///
 /// Returns the dense symbols and the alphabet size (number of distinct values,
 /// `1..=256`).
@@ -374,17 +373,19 @@ pub(crate) fn value_sorted_alphabet(symbols: &[u8]) -> (Vec<u8>, usize) {
     (dense, next as usize)
 }
 
-/// SP 800-90B §6.3 literal-track entropy **`H_original`** — the minimum over the
-/// literal-symbol-track min-entropy estimates the EA tool computes on multi-bit
-/// data: MCV plus the six §6.3 estimators that have a genuine literal track
-/// (t-Tuple §6.3.5, LRS §6.3.6, MultiMCW §6.3.7, Lag §6.3.8, MultiMMC §6.3.9,
-/// LZ78Y §6.3.10).
+/// SP 800-90B §6.3 literal-track entropy **`H_original`** for data with more than
+/// two symbol values — the minimum over the literal-symbol-track min-entropy
+/// estimates the EA tool computes on such data: MCV plus the six §6.3 estimators
+/// that have a genuine literal track (t-Tuple §6.3.5, LRS §6.3.6, MultiMCW §6.3.7,
+/// Lag §6.3.8, MultiMMC §6.3.9, LZ78Y §6.3.10).
 ///
-/// This mirrors the EA tool's `H_original` accumulation in `non_iid_main.cpp`.
-/// Collision, Markov, and Compression are deliberately **absent**: the EA tool
-/// runs them on the literal track only when `alph_size == 2` (binary), where the
-/// literal and bitstring tracks coincide — it computes no distinct multi-bit
-/// literal value for them, so they contribute nothing to `H_original`.
+/// For such data this mirrors the EA tool's `H_original` accumulation in
+/// `non_iid_main.cpp`, which leaves out Collision, Markov, and Compression.
+///
+/// **Binary data differs.** When `alph_size == 2` the EA tool also runs Collision,
+/// Markov, and Compression on the literal track and takes them into `H_original`.
+/// This function never does, so for binary data its result can be higher than the
+/// EA tool's.
 ///
 /// Returns the per-symbol min-entropy in bits. This is the literal-track input
 /// to the EA tool's final assessed min-entropy
@@ -432,7 +433,7 @@ mod tests {
     /// parity bound — this is exact reproduction, not cross-tool parity).
     const UNIT_EPS: f64 = 1.0e-9;
 
-    /// Hand-verified `rand8_short` literal vector from the task spec:
+    /// Hand-verified `rand8_short` literal vector:
     /// L=10000, mode_count=58, p_hat=0.0058, p_u=0.0077560937775866,
     /// H=7.0104540377360411.
     #[test]
@@ -544,7 +545,7 @@ mod tests {
 
     /// `H_original` (the §6.3 literal-track minimum) reproduces the EA v1.1.8
     /// `H_original` line to within 1e-6 on every multi-bit reference dataset
-    /// (harvested 2026-06-16 via `ea_non_iid -i -a -v -v`). This is the assembled
+    /// (taken with `ea_non_iid -i -a -v -v`). This is the assembled
     /// literal-track headline input. Skips datasets absent on host.
     #[test]
     #[allow(clippy::print_stderr)]

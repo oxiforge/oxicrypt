@@ -21,18 +21,22 @@
 //! The intuition: if the data is IID, the order of the samples carries no
 //! information, so the original sequence's statistics look like a random draw
 //! from the permutation distribution. If some statistic of the original is
-//! extreme (only ever exceeded, or only ever matched), order matters → not IID.
+//! extreme (at most 5 shuffles reach or exceed it, or at most 5 are equal to or
+//! below it), order matters → not IID.
 //!
 //! # Data model (matched from `utils.h` `calc_stats` and the EA driver)
 //!
 //! Datasets are raw bytes, **one symbol per byte** (the same `&[u8]` convention
 //! the §6.3 estimators use). The EA tool internally "maps down" the present
-//! symbol values to a contiguous `0..alph_size` range before running the
-//! order/equality-based statistics, but that map is **monotonic
-//! (order-preserving)**, so every statistic here (max, runs, collisions,
-//! equality counts, lagged products) is invariant under it. We therefore compute
-//! the 19 statistics **directly on the raw bytes**, matching the EA values
-//! exactly. The only branch that matters is binary vs non-binary:
+//! symbol values to a contiguous `0..alph_size` range. That map is **monotonic
+//! (order-preserving)**, so the statistics that use only order or equality
+//! (runs, collisions, periodicity) are unchanged by it, and for non-binary data
+//! the EA tool computes the value-dependent ones (excursion, covariance,
+//! compression) on the unmapped bytes. We therefore compute the 19 statistics
+//! **directly on the raw bytes**. For two-symbol data this matches the EA tool
+//! only when the two values are `0` and `1`: the binary conversions and the
+//! `0.5` median take the bytes as bits, and no mapping is applied here. The
+//! branch that matters is binary vs non-binary:
 //!
 //! - [`alph_size`](AlphabetStats::alph_size) — number of distinct byte values
 //!   present.
@@ -80,8 +84,7 @@
 //! compression" value byte-for-byte on the oracle datasets (rand1_short = 1611,
 //! rand4_short = 5520, rand8_short = 10987). As `oxicrypt-maxwell` is
 //! out-of-boundary tooling, this third-party dependency never touches the
-//! module or its zero-dependency claim (see
-//! `docs/security-policy/README.md`).
+//! module.
 //!
 //! - `compression` returns the real compressed byte length as an `f64`.
 //! - The compression slot (index 18) is **included** in the verdict
@@ -137,8 +140,8 @@ pub const TEST_NAMES: [&str; NUM_TESTS] = [
 
 /// Fixed nothing-up-my-sleeve seed for the deterministic shuffle (ISC-134).
 ///
-/// These are the first 256 bits of the fractional part of √2 expressed in hex
-/// (`0x6a09e667f3bcc908…`, the SHA-512 IV words for √2/√3/√5/√7), a standard
+/// These are the first four SHA-512 initial hash words (FIPS 180-4 §5.3.5): the
+/// first 64 bits of the fractional parts of √2, √3, √5 and √7, a standard
 /// "nothing-up-my-sleeve" choice. The exact value is irrelevant to correctness
 /// — any fixed constant makes the shuffle reproducible — but documenting a
 /// principled origin avoids any suspicion of a value chosen to flatter results.
@@ -201,8 +204,7 @@ pub struct PermutationVerdict {
 /// median) for a dataset, matching EA `calc_stats` plus the alphabet-size scan.
 ///
 /// Empty input yields `alph_size = 0`, `binary = false`, `rawmean = 0.0`,
-/// `median = 0.0` (no panic; the statistics over empty data are all trivially
-/// `0`).
+/// `median = 0.0` (no panic).
 #[must_use]
 #[allow(
     // `len` is a slice length (fits usize and u64 on supported targets); the
@@ -213,9 +215,8 @@ pub struct PermutationVerdict {
     // `dp->len / 2` and the `len & 1` parity branch handles the odd case.
     clippy::integer_division,
     // `(hi + lo) / 2.0` is the even-length median as EA writes it
-    // (`(v[half] + v[half-1]) / 2.0`); these are small f64s (bytes), so the
-    // overflow `u8::midpoint` guards against cannot occur, and the float form
-    // matches EA exactly. Using `f64::midpoint` would change rounding.
+    // (`(v[half] + v[half-1]) / 2.0`); both are byte values, so the sum cannot
+    // overflow and the result is exact. The form is kept to match EA.
     clippy::manual_midpoint
 )]
 pub fn alphabet_stats(data: &[u8]) -> AlphabetStats {
@@ -247,8 +248,9 @@ pub fn alphabet_stats(data: &[u8]) -> AlphabetStats {
         // EA forces median = 0.5 for binary data (used only by §5.1.5/5.1.6).
         0.5
     } else {
-        // Median of the sorted raw bytes. Monotonic mapping makes this identical
-        // to EA's median over its mapped symbols.
+        // Median of the sorted raw bytes. EA takes the median of its mapped
+        // symbols; the mapping is monotonic, so every `value < median`
+        // comparison, the only use of the median, comes out the same.
         let mut v = data.to_vec();
         v.sort_unstable();
         let half = len / 2;
@@ -257,7 +259,7 @@ pub fn alphabet_stats(data: &[u8]) -> AlphabetStats {
             f64::from(v.get(half).copied().unwrap_or(0))
         } else {
             // Even length: mean of the two middle elements. half >= 1 here
-            // because len >= 2 (alph_size >= 2 implies len >= 2).
+            // because len is even and non-zero.
             let hi = f64::from(v.get(half).copied().unwrap_or(0));
             let lo = f64::from(v.get(half.saturating_sub(1)).copied().unwrap_or(0));
             (hi + lo) / 2.0
@@ -290,7 +292,7 @@ fn conversion1(data: &[u8]) -> Vec<u8> {
     let mut out = vec![0u8; out_len];
     for (i, &b) in data.iter().enumerate() {
         if let Some(slot) = out.get_mut(i / 8) {
-            // Each input bit is 0 or 1; eight of them sum to at most 8.
+            // For 0/1 symbols eight of them sum to at most 8.
             *slot = slot.saturating_add(b);
         }
     }
@@ -314,7 +316,7 @@ fn conversion2(data: &[u8]) -> Vec<u8> {
     let mut out = vec![0u8; out_len];
     for (i, &b) in data.iter().enumerate() {
         if let Some(slot) = out.get_mut(i / 8) {
-            // shift in 0..=7; b is 0 or 1; the byte never overflows.
+            // shift in 0..=7; for 0/1 symbols the byte never overflows.
             *slot = slot.saturating_add(b << (7 - (i % 8)));
         }
     }
@@ -393,9 +395,9 @@ fn num_directional_runs(alt_seq: &[i8]) -> u64 {
 }
 
 /// EA `len_directional_runs`: length of the longest constant run in `alt_seq`.
-/// (`permutation_tests.h` lines 146–169.) Returns 0 for empty input (EA
-/// initializes `max_run = 0` and never enters the loop or the final fixup with
-/// a meaningful `run`; for non-empty input the minimum is 1).
+/// (`permutation_tests.h` lines 146–169.) Returns 0 for empty input, where EA
+/// returns 1 (its `run` starts at 1 and the final fixup applies); for non-empty
+/// input the minimum is 1 in both.
 #[must_use]
 fn len_directional_runs(alt_seq: &[i8]) -> u64 {
     if alt_seq.is_empty() {
@@ -439,9 +441,8 @@ fn num_increases_decreases(alt_seq: &[i8]) -> u64 {
 /// table to a fixed `256` regardless of `k`. This is in-bounds for any byte and
 /// produces *identical* collision gaps: only values actually present in the data
 /// are ever marked or tested, and equality of byte values is exactly equality of
-/// mapped values (the map is a bijection on present values). The `k` parameter
-/// is thus unused here beyond documenting the EA call; we keep the signature for
-/// fidelity but always allocate 256 slots.
+/// mapped values (the map is a bijection on present values). EA's `k` argument
+/// therefore has no counterpart here.
 #[must_use]
 fn find_collisions(data: &[u8]) -> Vec<u64> {
     let n = data.len();
@@ -482,7 +483,8 @@ fn find_collisions(data: &[u8]) -> Vec<u64> {
 }
 
 /// §5.1.7 avgCollision: mean of the collision-gap sequence (EA `avg_collision`
-/// = `divide(sum, size)`; `divide` returns 0 for an empty/zero divisor).
+/// = `divide(sum, size)`). Returns 0 for an empty sequence, where EA's `0 / 0`
+/// is NaN.
 #[must_use]
 #[allow(clippy::cast_precision_loss)]
 fn avg_collision(col_seq: &[u64]) -> f64 {
@@ -557,14 +559,13 @@ fn covariance(data: &[u8], p: usize) -> f64 {
 /// work factor of 30). The statistic is the compressed byte length.
 ///
 /// Backed by the pure-Rust `bzip2` crate (libbz2-rs-sys backend — no C, no
-/// `bzip2-sys`). `oxicrypt-maxwell` is **out-of-boundary** tooling, so this — the
-/// workspace's first third-party dependency — never touches the module
-/// or its zero-dependency claim; see `docs/security-policy/README.md`.
-/// The crate's `#![forbid(unsafe_code)]` is unaffected: the unavoidable bzip2
-/// `unsafe` lives inside the dependency, not here.
+/// `bzip2-sys`). `oxicrypt-maxwell` is **out-of-boundary** tooling, so this
+/// third-party dependency never touches the module. The crate's
+/// `#![forbid(unsafe_code)]` is unaffected: the unavoidable bzip2 `unsafe` lives
+/// inside the dependency, not here.
 ///
-/// Deterministic. In-memory bzip2 compression of a finite buffer cannot fail; on
-/// the impossible error path the function returns [`f64::NAN`] rather than panic.
+/// Deterministic. If the encoder reports an error the function returns
+/// [`f64::NAN`] rather than panic.
 #[must_use]
 fn compression(data: &[u8]) -> f64 {
     use std::fmt::Write as _;
@@ -589,7 +590,7 @@ fn compression(data: &[u8]) -> f64 {
         .write_all(text.as_bytes())
         .and_then(|()| encoder.finish());
     match compressed {
-        // Lengths here are small (≤ a few KB); the usize→f64 cast is exact.
+        // The length is far below 2^53, so the usize→f64 cast is exact.
         #[allow(clippy::cast_precision_loss)]
         Ok(out) => out.len() as f64,
         Err(_) => f64::NAN,
@@ -767,12 +768,10 @@ fn xoshiro256starstar(state: &mut [u64; 4]) -> u64 {
 /// Public next-output of the verbatim xoshiro256** generator ([`utils.h`
 /// `xoshiro256starstar`]). Advances `state` in place and returns the raw u64.
 ///
-/// Exposed so other modules in this crate (e.g. the §3.1.4 restart cutoff
-/// Monte-Carlo, `restart.rs`) can reuse the exact same vetted generator rather
-/// than re-transcribing it. Callers seed `state` with a fixed
-/// nothing-up-my-sleeve constant ([`SHUFFLE_SEED`]) for determinism — EA itself
-/// seeds from `/dev/urandom`, so its cutoff varies run-to-run; the maxwell
-/// port uses a fixed seed so `X_cutoff` is reproducible (ISC-134).
+/// Exposed so other modules in this crate (the shuffled baseline in
+/// [`crate::independence`]) can reuse the same generator rather than
+/// re-transcribing it. Callers seed `state` with a fixed nothing-up-my-sleeve
+/// constant for determinism (ISC-134); EA itself seeds from `/dev/urandom`.
 #[inline]
 #[must_use]
 pub fn xoshiro_next(state: &mut [u64; 4]) -> u64 {
@@ -912,21 +911,21 @@ pub fn permutation_stats(data: &[u8]) -> PermutationStats {
 /// # Early-exit (matches EA)
 ///
 /// A statistic is *decided* once `(C0 + C1 > 5) && (C1 + C2 > 5)`; thereafter it
-/// is no longer recomputed or tallied. The loop stops once all active statistics
-/// are decided or PERMS shuffles have run — making clearly-non-IID data fail
-/// fast.
+/// is no longer recomputed or tallied. The loop stops once all statistics are
+/// decided or PERMS shuffles have run, so IID-consistent data finishes early and
+/// data that fails the test runs all PERMS shuffles.
 #[must_use]
 pub fn permutation_test(data: &[u8]) -> PermutationVerdict {
     run_permutation(data, PERMS)
 }
 
 /// Core verdict loop, parameterized by the shuffle count. The public
-/// [`permutation_test`] always passes the spec [`PERMS`] (10_000); callers that
-/// need a different shuffle budget (e.g. the §3.1.4 restart §5 path, which runs
-/// the permutation test on rows and columns and uses a smaller budget) and
-/// tests pass a smaller count for speed — clearly-IID / clearly-non-IID data
-/// reach a stable verdict in far fewer shuffles, and the unoptimized test build
-/// makes the full 10_000-shuffle run on multi-kilobyte data minutes-long.
+/// [`permutation_test`] always passes the spec [`PERMS`] (10_000). The restart
+/// analysis takes the count from its caller, and the `maxwell` binary gives it
+/// `PERMS` too. The parity harness and tests pass a smaller count for speed —
+/// clearly-IID / clearly-non-IID data reach a stable verdict in far fewer
+/// shuffles, and the unoptimized test build makes the full 10_000-shuffle run on
+/// multi-kilobyte data minutes-long.
 #[allow(
     // The verdict drives a counter-update loop whose structure mirrors EA's
     // permutation_tests; the length is inherent to handling 19 statistics.
@@ -942,8 +941,7 @@ pub fn run_permutation(data: &[u8], perms: usize) -> PermutationVerdict {
     let mut t = [0.0_f64; NUM_TESTS];
     compute_all(data, &stats, &active_all, &mut t);
 
-    // All 19 statistics participate, including compression (statistic 18), now
-    // computed bit-exactly vs the EA tool — no longer a STOP-AND-LEAVE exclusion.
+    // All 19 statistics participate, including compression (statistic 18).
     let compression_included = true;
     let mut active = [true; NUM_TESTS];
 
@@ -956,8 +954,8 @@ pub fn run_permutation(data: &[u8], perms: usize) -> PermutationVerdict {
     // Scratch for per-shuffle statistics; inactive slots retain prior values.
     let mut tp = t;
 
-    // We stop once every statistic is decided. All NUM_TESTS slots start active
-    // now (no STOP-AND-LEAVE exclusion), so the target is the full slot count.
+    // We stop once every statistic is decided. All NUM_TESTS slots start active,
+    // so the target is the full slot count.
     let total_slots = NUM_TESTS;
     let mut decided: usize = 0;
 
@@ -980,9 +978,9 @@ pub fn run_permutation(data: &[u8], perms: usize) -> PermutationVerdict {
             if perm > orig {
                 entry.0 = entry.0.saturating_add(1);
             } else if (perm - orig).abs() == 0.0 {
-                // Exact equality (the statistics are integers or exact ratios;
-                // EA compares long doubles with ==). `perm == orig` directly
-                // would trip the float_cmp lint; the zero-difference test is
+                // Exact equality of the computed f64 values (EA compares its long
+                // doubles with ==). `perm == orig` directly would trip the
+                // float_cmp lint; the zero-difference test is
                 // equivalent for finite values and reads as intentional.
                 entry.1 = entry.1.saturating_add(1);
             } else {
@@ -1114,10 +1112,9 @@ mod tests {
         assert!((stats.median - 2.5).abs() < EPS, "median={}", stats.median);
     }
 
-    /// Periodicity on a known pattern `[1, 0, 1, 0, 1]` (3 distinct? no, 2 →
-    /// binary). To exercise the non-binary periodicity primitive directly use a
-    /// 3-symbol pattern `[1, 2, 1, 2, 1]`: p=1 → compare (1,2)(2,1)(1,2)(2,1):
-    /// no equals → 0. p=2 → compare (1,1)(2,2)(1,1): 3 equals → 3.
+    /// Periodicity on `[1, 2, 1, 2, 1]`, calling the primitive directly (no
+    /// binary conversion): p=1 → compare (1,2)(2,1)(1,2)(2,1): no equals → 0.
+    /// p=2 → compare (1,1)(2,2)(1,1): 3 equals → 3.
     #[test]
     fn periodicity_hand_vector() {
         let data = [1u8, 2, 1, 2, 1];
@@ -1208,7 +1205,7 @@ mod tests {
         for i in 0..NUM_TESTS {
             if i == COMPRESSION_IDX {
                 // Compression is a real finite bzip2 length: deterministic means
-                // it is equal across the two calls and finite (no longer NaN).
+                // it is equal across the two calls and finite.
                 assert!(
                     a.values[i] == b.values[i] && a.values[i].is_finite(),
                     "compression slot must be equal and finite across calls"
@@ -1223,15 +1220,15 @@ mod tests {
     /// seed, ISC-134). Use a short, clearly-non-IID prefix so the run is fast.
     #[test]
     fn determinism_test_bit_exact() {
-        // A strongly periodic sequence — fails fast. Small length keeps the full
-        // spec-PERMS public path quick even in the unoptimized test build.
+        // A strongly periodic sequence, so all PERMS shuffles run; the small
+        // length keeps that quick even in the unoptimized test build.
         let buf: Vec<u8> = (0..600u32).map(|i| (i % 4) as u8).collect();
         let a = permutation_test(&buf);
         let b = permutation_test(&buf);
         assert_eq!(a.c_counts, b.c_counts, "c_counts must be identical");
         assert_eq!(a.per_test_pass, b.per_test_pass);
         assert_eq!(a.is_iid, b.is_iid);
-        // Compression is now computed bit-exactly and counts toward the verdict.
+        // Compression counts toward the verdict.
         assert!(a.compression_included);
     }
 
@@ -1249,13 +1246,12 @@ mod tests {
     /// build fast. The public [`permutation_test`] always uses the full `PERMS`.
     const TEST_PERMS: usize = 500;
 
-    /// Oracle (IID direction): EA's canonical `rand8_short` dataset — 10k
-    /// samples, verified IID by the EA reference tool across all three §5
-    /// components — passes maxwell's permutation verdict. Resolved through the EA
-    /// data dir (skip if absent, same convention as the parity tests). A
-    /// synthetic SplitMix64 stream is *not* used here: its low byte trips the §5
-    /// chi-square goodness-of-fit at this size, so it is not a clean all-IID
-    /// fixture; the canonical EA dataset is.
+    /// Oracle (IID direction): EA's `rand8_short` dataset (10k samples), whose
+    /// permutation verdict from the EA reference tool is a pass, passes maxwell's
+    /// permutation verdict. The dataset as a whole is not IID under §5: it fails
+    /// the chi-square independence test, which this test does not run. Resolved
+    /// through the EA data dir (skip if absent, same convention as the parity
+    /// tests).
     #[test]
     fn oracle_iid_passes() {
         let path = crate::parity::resolve_datasets_dir(None).join("rand8_short.bin");
@@ -1272,8 +1268,8 @@ mod tests {
 
     /// Oracle (non-IID direction): the synthetic serially-correlated random walk
     /// (`tests/data/oracle_noniid.bin`, EA-verified non-IID) fails the
-    /// permutation verdict. A 10k prefix is enough — the lag-correlated structure
-    /// makes a covariance/excursion statistic extreme regardless of length.
+    /// permutation verdict. The test uses a 10k prefix: at that length the
+    /// lag-correlated structure already makes the verdict fail.
     #[test]
     fn oracle_noniid_fails() {
         let Ok(data) = std::fs::read(data_path("oracle_noniid.bin")) else {

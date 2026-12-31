@@ -2,8 +2,8 @@
 //!
 //! This module reproduces the NIST `SP800-90B_EntropyAssessment` reference tool
 //! ("EA tool") v1.1.8 collision estimator
-//! (`cpp/non_iid/collision_test.h`) bit-for-bit, to within the pre-registered
-//! 1.0e-6 bits/estimator parity bound (`docs/estimator-parity-tolerances.md`).
+//! (`cpp/non_iid/collision_test.h`) to within the pre-registered 1.0e-6
+//! bits/estimator parity bound (`docs/estimator-parity-tolerances.md`).
 //! Like the rest of `oxicrypt-maxwell` it is **outside the cryptographic
 //! boundary** — pure offline analysis tooling, `#![forbid(unsafe_code)]`, and
 //! it produces no security parameters.
@@ -31,8 +31,8 @@
 //!    deviation, in the EA tool's algebraically-rearranged form.
 //! 4. `X̄' = X̄ − Z · σ̂ / sqrt(v)`, then clamped to a floor of `2.0` (the
 //!    smallest meaningful collision time), where `Z = Φ⁻¹(0.995) =
-//!    2.5758293035489008` (the EA tool's `ZALPHA`, the same constant the MCV and
-//!    APT estimators use).
+//!    2.5758293035489008` (the EA tool's `ZALPHA`, the same constant the MCV
+//!    estimator uses).
 //! 5. Solve the §6.3.2 expected-collision-time equation `E[t](p) = X̄'` for the
 //!    most-likely-symbol probability `p ∈ [0.5, 1]`.
 //!
@@ -52,8 +52,7 @@
 //! p = 0.5 + sqrt(1.25 − 0.5 · X̄')
 //! ```
 //!
-//! This module matches that closed form exactly (no numerical root-find), which
-//! is why every reference value reproduces to floating-point noise.
+//! This module matches that closed form exactly (no numerical root-find).
 //!
 //! ## The edge case — `Could Not Find p`
 //!
@@ -73,9 +72,9 @@
 //! # The 11-point reproduction
 //!
 //! All 11 EA-distribution datasets reproduce their EA tool v1.1.8 *bitstring*
-//! collision min-entropy to within 1.0e-6 bits (observed delta 0.0 on every
-//! dataset, including the `normal` edge case). The reference values are recorded
-//! in [`crate::parity::REFERENCE_TABLE`] and verified by `maxwell parity`.
+//! collision min-entropy to within 1.0e-6 bits, including the `normal` edge case.
+//! The reference values are recorded in [`crate::parity::REFERENCE_TABLE`] and
+//! verified by `maxwell parity`.
 //!
 //! # Input convention
 //!
@@ -154,14 +153,15 @@ fn to_bitstring(symbols: &[u8], bits_per_symbol: u8) -> Vec<u8> {
 /// The EA tool's collision walk assumes enough data to form at least one
 /// complete event and two events for the sample variance (`v - 1` in the
 /// denominator). Inputs too short to do so are not part of the parity contract
-/// and never arise for the EA datasets (each has ≥ 1e6 bits). For robustness
-/// this implementation returns a conservative sentinel rather than dividing by
-/// zero or `NaN`-ing:
+/// and never arise for the EA datasets (the shortest has 10,000 bits). For
+/// robustness this implementation does not divide by zero:
 ///
-/// - **`v == 0`** (fewer than two bits, no complete event): returns
-///   `min_entropy = 1.0` with `found_p = false` and `p = 0.5` — the same
-///   conservative "no usable estimate" lower bound the EA tool falls back to in
-///   its edge case. `x_bar`/`sigma_hat`/`x_bar_prime` are `0.0`.
+/// - **`v == 0`** (no complete event: fewer than two bits, or exactly two unequal
+///   bits): returns the sentinel `min_entropy = 1.0` with `found_p = false` and
+///   `p = 0.5`. That is the largest value the estimate can take, so for such an
+///   input it is no evidence of entropy. `collision_test.h` gives the same two
+///   values: its mean is 0/0, a NaN, which takes the "Could Not Find p" branch.
+///   `x_bar`/`sigma_hat`/`x_bar_prime` are `0.0`.
 /// - **`v == 1`** (exactly one event): the sample variance divides by `v-1 == 0`.
 ///   `σ̂` is taken as `0.0`, so `X̄' = X̄` (floored at 2.0) and the normal
 ///   solver path runs.
@@ -198,9 +198,9 @@ fn collision_bits(bits: &[u8]) -> CollisionEstimate {
     // `len - 1` and `len - 2` are computed without underflow via saturating ops.
     while len > 1 && i < len.saturating_sub(1) {
         // i < len-1 guarantees i and i+1 are in bounds; .get() makes that total
-        // without panicking. The pair always resolves to Some on a valid walk.
+        // without panicking.
         let (Some(&b0), Some(&b1)) = (bits.get(i), bits.get(i.saturating_add(1))) else {
-            break; // unreachable on a valid walk; fail closed rather than panic.
+            break; // not reached while i < len - 1; ends the walk instead of panicking.
         };
         let t: usize = if b0 == b1 {
             2 // "00" or "11" — collision at the next bit.
@@ -217,8 +217,9 @@ fn collision_bits(bits: &[u8]) -> CollisionEstimate {
 
     let sum_t = i as u64;
 
-    // v == 0: no complete event. Mirror the EA tool's "no usable estimate"
-    // fallback (p = 0.5, H = 1.0) rather than dividing by zero.
+    // v == 0: no complete event. Return the values of the "Could Not Find p" case
+    // (p = 0.5, H = 1.0) as a sentinel rather than dividing by zero. H = 1.0 is the
+    // largest value the estimate can take, so here it is no evidence of entropy.
     if v == 0 {
         return CollisionEstimate {
             v: 0,
@@ -391,8 +392,7 @@ mod tests {
 
     /// A perfectly alternating bit sequence (`0101…`) never produces a `t == 2`
     /// event: every adjacent pair differs, so every event is `t == 3`. This
-    /// exercises the `else if (i < len-2)` branch and the trailing-window
-    /// discard.
+    /// exercises the `else if (i < len-2)` branch.
     #[test]
     fn alternating_bits_use_t3_branch() {
         // 1-bit symbols: bytes are already 0/1. 0,1,0,1,... length 12.
@@ -405,8 +405,8 @@ mod tests {
         assert_eq!(est.sum_t, 12, "sum_t");
     }
 
-    /// Empty / too-short input: no complete event -> conservative fallback
-    /// (p=0.5, H=1.0, found_p=false), no panic, no NaN.
+    /// Empty / too-short input: no complete event -> the sentinel (p=0.5, H=1.0,
+    /// found_p=false), which is no evidence of entropy; no panic, no NaN.
     #[test]
     fn too_short_input_is_sane() {
         for buf in [&[][..], &[0u8][..], &[1u8][..]] {

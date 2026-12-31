@@ -1,19 +1,22 @@
 //! SP 800-90B §3.1.4 restart-data analysis (sanity check + §5 IID battery + gate).
 //!
 //! This is the Rust port of EA's `cpp/restart_main.cpp`, scoped to the **IID
-//! restart path**: the §3.1.4.3 sanity check (Monte-Carlo cutoff vs the maximum
-//! row/column symbol count), the §5 IID tests run on rows **and** columns, the
-//! §6.1 MCV per-bit min-entropy on rows and columns, and the §3.1.4.2 validation
-//! gate `min(H_r, H_c) >= H_I / 2`.
+//! restart path**: the §3.1.4.3 sanity check (the maximum row/column symbol
+//! count), the §5 IID tests run on rows **and** columns, the §6.1 MCV per-symbol
+//! min-entropy on rows and columns, and the §3.1.4.2 validation gate
+//! `min(H_r, H_c) >= H_I / 2`.
 //!
-//! # Scope (Block B)
+//! For the sanity check the standard computes the binomial tail probability of
+//! the maximum count and compares it with α = 0.000005. EA, and so this port,
+//! compares the maximum count with a Monte-Carlo cutoff instead.
+//!
+//! # Scope
 //!
 //! The full EA restart tool, on the non-IID branch, also mins the §6.3 estimator
 //! suite over rows and columns to form `H_r` / `H_c`. **That non-IID restart
-//! path is OUT OF SCOPE here.** Block B's restart scope is exactly the §5 IID
-//! path: sanity check, the three §5 verdicts (permutation, chi-square, LRS) on
-//! row && col, MCV-derived `H_r`/`H_c`, and the validation gate. The non-IID
-//! restart suite is a future item.
+//! path is not implemented here.** This module covers exactly the §5 IID path:
+//! sanity check, the three §5 verdicts (permutation, chi-square, LRS) on
+//! row && col, MCV-derived `H_r`/`H_c`, and the validation gate.
 //!
 //! # Data layout
 //!
@@ -41,13 +44,15 @@ use crate::iid_lrs::len_lrs_iid_test;
 
 /// Result of an SP 800-90B §3.1.4 restart analysis (IID path).
 #[derive(Debug, Clone, Copy, PartialEq)]
-// The five bool fields are the distinct §3.1.4 verdicts (sanity, the three §5
+// The six bool fields are the distinct §3.1.4 verdicts (sanity, the three §5
 // tests, combined IID, validation); each is a meaningful, separately-reported
 // result, mirroring the EA tool's per-test pass flags — not a state machine.
 #[allow(clippy::struct_excessive_bools)]
 pub struct RestartResult {
-    /// Per-restart significance level `α = 1 - exp(ln(0.99) / (rows + cols))`
-    /// (EA `restart_main.cpp` line 444).
+    /// Significance level of each of the `rows + cols` counts, so that the whole
+    /// check has a type I error of 0.01: `α = 1 - exp(ln(0.99) / (rows + cols))`
+    /// (EA `restart_main.cpp` line 444). SP 800-90B §3.1.4.3 gives 0.000005 for
+    /// the 1000 x 1000 matrix.
     pub alpha: f64,
     /// Maximum symbol count across any single row (EA `X_r`, lines 448-459).
     pub x_r: u32,
@@ -63,13 +68,13 @@ pub struct RestartResult {
     pub perm_passed: bool,
     /// §5.2 chi-square verdict, row && col (EA IID branch, lines 743-745).
     pub chi_square_passed: bool,
-    /// §5.3 LRS verdict, row && col (EA IID branch, lines 767-769).
+    /// §5.2.5 LRS verdict, row && col (EA IID branch, lines 767-769).
     pub lrs_passed: bool,
     /// Combined §5 IID verdict: `perm && chi_square && lrs`.
     pub is_iid: bool,
-    /// §6.1 MCV controlling per-bit min-entropy over the rows (EA `H_r`).
+    /// §6.1 MCV per-symbol min-entropy over the rows (EA `H_r`).
     pub h_r: f64,
-    /// §6.1 MCV controlling per-bit min-entropy over the columns (EA `H_c`).
+    /// §6.1 MCV per-symbol min-entropy over the columns (EA `H_c`).
     pub h_c: f64,
     /// The supplied initial entropy estimate `H_I`.
     pub h_i: f64,
@@ -80,7 +85,7 @@ pub struct RestartResult {
     pub min_entropy: f64,
 }
 
-/// EA `simulateCount` (`restart_main.cpp` lines 86-106): draw 1000 indices from
+/// EA `simulateCount` (`restart_main.cpp` lines 86-102): draw 1000 indices from
 /// the "inverted near-uniform" worst-case distribution and return the maximum
 /// count over the first `k_effective` symbols.
 ///
@@ -125,8 +130,11 @@ fn simulate_count(k_effective: usize, p: f64, state: &mut [u64; 4]) -> u16 {
 ///
 /// # Panics
 ///
-/// Does not panic in release. In debug, mirrors EA's asserts (`k > 1`,
-/// `k_effective <= k`, the order-statistic bounds) as `debug_assert!`.
+/// With debug assertions on, panics unless `1 < k <= 256`, `k_effective <= k` and
+/// the index of the order statistic is below `rounds`; EA asserts these three too.
+/// EA also asserts that the index is not negative, where the subtraction here
+/// saturates at zero, and that the sorted results lie in a range, which is not
+/// checked here.
 #[allow(
     // The cutoff/index arithmetic mirrors EA's `(int)`/`floor`/`ceil` casts on
     // values bounded by the sample counts (<= 1000) and `rounds` (a usize);
@@ -213,8 +221,8 @@ fn transpose(matrix: &[u8], rows: usize, cols: usize) -> Vec<u8> {
 
 /// Distinct symbol count of the matrix (EA `data.alph_size`).
 ///
-/// Public so the CLI can enforce [`restart_analysis`]'s degenerate-input
-/// precondition before calling, which its `# Panics` section states the CLI does.
+/// Public so the CLI can check for degenerate input before it calls
+/// [`restart_analysis`], whose `# Panics` section states what the CLI rejects.
 /// One definition, one home: a second distinct-count in `main.rs` could drift
 /// from the one the analysis actually uses.
 #[must_use]
@@ -270,9 +278,13 @@ pub fn restart_validation(h_r: f64, h_c: f64, h_i: f64, sanity_passed: bool) -> 
 /// # Panics
 ///
 /// In debug builds, `simulate_bound`'s `debug_assert!`s fire on degenerate
-/// inputs (alphabet size <= 1, or `k_effective > alphabet_size`); callers (the
-/// CLI) reject single-symbol matrices before calling. In release these are no-ops
-/// and the function returns a result computed on the clamped values.
+/// inputs: an alphabet size of at most 1, `k_effective` above the alphabet size,
+/// or no simulation rounds. The CLI rejects a matrix with fewer than two distinct
+/// symbols and an `h_i` for which `ceil(2^h_i)` is above the alphabet size.
+/// `simulate_bound` computes `k_effective` as `ceil(1 / 2^-h_i)`, and rounding can
+/// still make that one more than the alphabet size. In release the asserts are
+/// no-ops: the cutoff can then be drawn over symbols the matrix does not contain,
+/// and the result is not a valid §3.1.4.3 check.
 #[must_use]
 pub fn restart_analysis(
     matrix: &[u8],
@@ -297,7 +309,7 @@ pub fn restart_analysis(
     #[allow(clippy::cast_precision_loss)]
     let alpha = 1.0 - (0.99_f64.ln() / rows.saturating_add(cols) as f64).exp();
 
-    // 4. X_cutoff from the §3.1.4.3 Monte-Carlo over the matrix alphabet size.
+    // 4. X_cutoff from the EA tool's Monte-Carlo, over the matrix alphabet size.
     let k = alphabet_size(matrix);
     let x_cutoff = simulate_bound(alpha, k, h_i, simulation_rounds);
 
@@ -366,7 +378,7 @@ mod tests {
     /// this budget and [`permutation::PERMS`] on identical data: the symmetric
     /// fixture below reports `perm=false` at 200 and `perm=true` at 500 and above.
     /// Never generalise a claim about §5.1's sensitivity from a run at this
-    /// budget — doing so is what produced a false "uncatchable" residual here.
+    /// budget.
     const TEST_PERMS: usize = 200;
 
     /// Build a near-uniform `n x n` matrix over `k` symbols using a simple
@@ -520,9 +532,9 @@ mod tests {
     // ----- ISC-83 / ISC-83.1: the §5 battery verdicts on rows AND columns -----
     //
     // `perm_passed` / `chi_square_passed` / `lrs_passed` are computed as
-    // `row && col`, stored in the result, and — before this — asserted nowhere.
-    // Restart data is a CMVP submission artifact and its IID verdict is the number
-    // a reviewer reads.
+    // `row && col` and stored in the result; the tests below assert them. Restart
+    // data is a CMVP submission artifact and its IID verdict is the number a
+    // reviewer reads.
 
     /// Deterministic pseudo-random matrix, no RNG dependency.
     fn pseudo_random_matrix(n: usize, seed: u64) -> Vec<u8> {
@@ -538,9 +550,9 @@ mod tests {
             .collect()
     }
 
-    /// Positive control for the three verdicts: without this, a mutation forcing
-    /// any of them to `false` would be invisible — every other verdict fixture
-    /// here expects `false`.
+    /// Positive control for the three verdicts, all true at once. Without it, a
+    /// mutation forcing `chi_square_passed` or `is_iid` to `false` would be
+    /// invisible — every other verdict fixture here expects those two `false`.
     #[test]
     fn restart_iid_verdicts_are_true_on_iid_data() {
         let n = 32;
@@ -557,13 +569,12 @@ mod tests {
 
     /// ISC-83.1 — the COLUMN half specifically.
     ///
-    /// The fixture was **measured, not assumed**. A constant column at `n = 32`
-    /// was the obvious choice and is wrong: a contiguous run in the column stream
-    /// is necessarily a period-`n` pattern in the row stream, and at `n = 32` the
-    /// §5.1 permutation test catches it on the rows too, which would prove nothing
-    /// about columns. Sweeping `n` and the column pattern found that `n = 100`
-    /// with a two-valued column separates them cleanly: the row stream passes all
-    /// three §5 tests and the column stream fails all three.
+    /// The fixture has to separate the two streams. A contiguous run in the column
+    /// stream is necessarily a period-`n` pattern in the row stream, and for a
+    /// constant column at `n = 32` the §5.1 permutation test catches that pattern
+    /// on the rows too, which would prove nothing about columns. With `n = 100`
+    /// and a two-valued column the row stream passes all three §5 tests and the
+    /// column stream fails all three.
     ///
     /// The row stream is asserted to pass each test individually, so the combined
     /// verdict being false can only come from the transposed data. Deleting any
@@ -612,15 +623,15 @@ mod tests {
 
     /// ISC-83 — the ROW half specifically, the mirror of the column test.
     ///
-    /// Deleting the column halves is caught by the test above; deleting the ROW
-    /// halves was not caught by anything, and it is the more consequential side: a
-    /// defect confined to one restart's own sequence is a row-wise defect, which
-    /// is exactly what §5-on-rows exists to catch.
+    /// Deleting the column halves is caught by the test above and deleting the ROW
+    /// halves by this one. The row side is the more consequential: a defect
+    /// confined to one restart's own sequence is a row-wise defect, which is
+    /// exactly what §5-on-rows exists to catch.
     ///
     /// The fixture is the column fixture **transposed**. Because `cdata` is the
     /// transpose of `rdata`, transposing the input swaps the two roles exactly: the
     /// stream that passed all three §5 tests is now the column data, and the one
-    /// that failed them is now the row data. No new tuning was needed.
+    /// that failed them is now the row data.
     #[test]
     fn restart_iid_verdicts_evaluate_the_row_data() {
         let n = 100;
@@ -664,14 +675,10 @@ mod tests {
     /// Run at the spec [`permutation::PERMS`] budget rather than [`TEST_PERMS`],
     /// and that is the whole point. At 200 shuffles this fixture reports
     /// `perm=false`, which makes `is_iid` and `perm_passed` agree and leaves a
-    /// `perm_passed`-for-conjunction substitution undetectable — a residual this
-    /// test previously documented as *uncatchable*. That claim was wrong: at 500
-    /// shuffles and above the same fixture reports `perm=true, chi=false,
-    /// lrs=true`, so `is_iid` must be false while `perm_passed` is true, and the
-    /// substitution fails here. The under-powered budget, not the battery, was the
-    /// obstacle. Measured 500/1000/2000/5000/10000 — identical verdicts, and
-    /// ~2.4s at every budget, because the permutation test exits early once the
-    /// counters settle.
+    /// `perm_passed`-for-conjunction substitution undetectable. At the spec budget
+    /// it reports `perm=true, chi=false, lrs=true`, so `is_iid` must be false while
+    /// `perm_passed` is true, and the substitution fails here. The run stays short
+    /// because the permutation test exits early once the counters settle.
     #[test]
     fn restart_is_iid_is_the_conjunction_of_the_three_verdicts() {
         let n = 100;
@@ -711,8 +718,7 @@ mod tests {
     /// so rather than leaving a reader to infer that `min(H_r, H_c)` is doing
     /// work. §6.1 MCV depends only on the symbol frequency multiset, and the
     /// transpose is a permutation of the matrix, so the multiset — and therefore
-    /// the mode, and therefore the estimate — is identical. Measured across five
-    /// unrelated fixtures before being asserted.
+    /// the mode, and therefore the estimate — is identical.
     #[test]
     fn restart_row_and_column_mcv_are_equal_by_construction() {
         let n = 32;
@@ -738,7 +744,6 @@ mod tests {
             r.h_r
         );
         // Asserting min(H_r, H_c) == H_r separately would be entailed by the
-        // equality and add nothing; the consequence for the §3.1.4.2 gate is
-        // recorded in the security policy instead.
+        // equality and add nothing.
     }
 }

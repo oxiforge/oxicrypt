@@ -1,5 +1,5 @@
 //! SP 800-90B §6.3.5 t-Tuple **and** §6.3.6 LRS (Longest Repeated Substring)
-//! min-entropy estimators (bitstring track).
+//! min-entropy estimators.
 //!
 //! This module reproduces the NIST `SP800-90B_EntropyAssessment` reference tool
 //! ("EA tool") v1.1.8 `SAalgs` routine (`cpp/shared/lrs_test.h`), which derives
@@ -22,13 +22,13 @@
 //!
 //! # The estimators (SP 800-90B §6.3.5 / §6.3.6)
 //!
-//! Both run on the **bitstring track** — the EA tool's controlling assessment
-//! for these datasets is `SAalgs(data.bsymbols, …)` for multi-bit data and
-//! `SAalgs(data.symbols, …)` for binary data (where `bsymbols == symbols`). So
-//! each dataset, including 1-bit data, carries exactly one t-Tuple and one LRS
-//! reference value, on the same MSB-first bit decomposition the MCV bitstring
-//! track, collision, Markov, and compression estimators use
-//! (`bsymbols[i*w+j] = (symbols[i] >> (w-1-j)) & 1`).
+//! [`lrs`] runs both on the **bitstring track** and [`lrs_literal`] on the raw
+//! symbols. The EA tool's per-bit assessment is `SAalgs(data.bsymbols, …)` for
+//! multi-bit data and `SAalgs(data.symbols, …)` for binary data (where
+//! `bsymbols == symbols`). So each dataset, including 1-bit data, carries exactly
+//! one per-bit t-Tuple and one per-bit LRS reference value, on the same MSB-first
+//! bit decomposition the MCV bitstring track, collision, Markov, and compression
+//! estimators use (`bsymbols[i*w+j] = (symbols[i] >> (w-1-j)) & 1`).
 //!
 //! ## Suffix array + LCP (matched from `lrs_test.h`)
 //!
@@ -49,8 +49,9 @@
 //!
 //! Kaufer's single left-to-right pass over `L` maintains running tuple counts and
 //! fills `Q[i]` = the number of occurrences of the most common `i`-tuple. `u` is
-//! the largest tuple length whose most-common count is `≥ 35` (the EA tool's
-//! `for(u=1; (u<=v) && (Q[u]>=35); u++)`). For each `i` in `1..u`,
+//! the smallest tuple length whose most-common count is `< 35`, so `u - 1` is the
+//! `t` of SP 800-90B §6.3.5 (the EA tool's
+//! `for(u=1; (u<=v) && (Q[u]>=35); u++)`). For each `i` with `1 <= i < u`,
 //! `P_max,i = (Q[i] / (n−i+1))^(1/i)`; `P_max` is their maximum. Then
 //! `p_u = min(1, P_max + Z·sqrt(P_max(1−P_max)/(n−1)))` and the estimate is
 //! `−log2(p_u)`. If no tuple repeats `≥ 35` times (`P_max ≤ 0`), the EA tool
@@ -69,7 +70,7 @@
 //! `lrs_test.h` evaluates `P_max`, `p_u`, and the `powl`/`sqrtl`/`log2l` chain in
 //! `long double` (80-bit extended on x86_64). Rust has no `long double`, so this
 //! module evaluates them in `f64`. The integer tuple counts (`Q`, `S`) are exact
-//! (`u64`/`u128`), so the only difference is the final `pow`/`sqrt`/`log2` chain,
+//! (`i64`/`u128`), so the only difference is the final `pow`/`sqrt`/`log2` chain,
 //! which reproduces every EA v1.1.8 reference value to well within the 1.0e-6
 //! parity bound. See `docs/estimator-parity-tolerances.md`.
 //!
@@ -80,9 +81,10 @@
 //! must be in `1..=8`; out-of-range widths are clamped (`0 -> 1`, `>8 -> 8`) so
 //! callers cannot trigger out-of-range shifts.
 
-// This module is a wall-to-wall transcription of the EA reference's SA-IS suffix
-// array, Kasai LCP, and Kaufer SAalgs tuple-counting routines. Those algorithms
-// are inherently index- and arithmetic-heavy and use conventional single-letter
+// This module transcribes the EA reference's Kasai LCP and Kaufer SAalgs
+// tuple-counting routines, and builds the suffix array with its own SA-IS
+// implementation (the EA tool calls `divsufsort`). Those algorithms are
+// inherently index- and arithmetic-heavy and use conventional single-letter
 // names; faithfulness to the C++ reference is the priority and the parity oracle
 // (<= 1e-6 vs EA on all bundled datasets) is the real correctness gate. The
 // per-function reasoning is in the fn-level allow comments below; this
@@ -111,11 +113,12 @@ use crate::Z_995;
 /// least this many times.
 pub const TUPLE_THRESHOLD: u64 = 35;
 
-/// One combined t-Tuple (§6.3.5) and LRS (§6.3.6) result over the bitstring
-/// track.
+/// One combined t-Tuple (§6.3.5) and LRS (§6.3.6) result over one track
+/// (bitstring for [`lrs`], literal for [`lrs_literal`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LrsEstimate {
-    /// Sequence length `n` (number of bits on the bitstring track).
+    /// Sequence length `n` (bits on the bitstring track, symbols on the literal
+    /// track).
     pub n: usize,
     /// `v` — the length of the longest repeated substring (the max LCP value).
     pub v: usize,
@@ -126,21 +129,23 @@ pub struct LrsEstimate {
     /// `P_max` for the t-Tuple estimate (the EA tool's `p-hat_max`); `-1.0` when
     /// the t-Tuple estimate failed (no tuple recurs ≥ 35 times).
     pub t_tuple_p_max: f64,
-    /// `−log2(p_u)` for the §6.3.5 t-Tuple estimate, per symbol of the bitstring
-    /// track (so per-bit, in `(0, 1]`); `-1.0` when the estimate failed.
+    /// `−log2(p_u)` for the §6.3.5 t-Tuple estimate, per symbol of the track
+    /// analyzed (per bit, in `[0, 1]`, on the bitstring track); `-1.0` when the
+    /// estimate failed.
     pub t_tuple_min_entropy: f64,
     /// `P_max` for the LRS estimate (the EA tool's `p-hat`); `-1.0` when the LRS
     /// estimate could not run (`v < u`).
     pub lrs_p_max: f64,
-    /// `−log2(p_u)` for the §6.3.6 LRS estimate, per symbol of the bitstring
-    /// track (so per-bit, in `(0, 1]`); `-1.0` when the estimate could not run.
+    /// `−log2(p_u)` for the §6.3.6 LRS estimate, per symbol of the track analyzed
+    /// (per bit, in `[0, 1]`, on the bitstring track); `-1.0` when the estimate
+    /// could not run.
     pub lrs_min_entropy: f64,
 }
 
 impl LrsEstimate {
     /// The EA tool's "estimate did not run" sentinel: both estimates `-1.0`.
     /// Returned for inputs too short to form a repeated substring (`v == 0`),
-    /// which never arise for the EA datasets (each has ≥ 1e6 bits).
+    /// which never arise for the EA datasets (the shortest has 10,000 bits).
     #[must_use]
     pub const fn unavailable(n: usize) -> Self {
         Self {
@@ -619,9 +624,8 @@ fn min_entropy_from_pmax(p_max: f64, n: usize) -> f64 {
 /// array + LCP of `text`, transcribing the Kaufer algorithm in
 /// `lrs_test.h::SAalgs32`.
 ///
-/// `text` is the bitstring track (0/1 bytes for binary, or any byte alphabet for
-/// the literal track — though this crate always feeds the bitstring track). The
-/// function is deterministic.
+/// `text` is the bitstring track (0/1 bytes, from [`lrs`]) or the literal track
+/// (any byte alphabet, from [`lrs_literal`]). The function is deterministic.
 #[allow(
     // The counts (Q, A, S) are exact integers; casts to f64 mirror the EA tool's
     // (long double) casts at the final pow/sqrt/log2 chain and the 1.0e-6 parity
@@ -891,7 +895,7 @@ fn saalgs(text: &[u8]) -> LrsEstimate {
 /// LCP value over the literal symbols, exactly the EA tool's `len_LRS32`/
 /// `len_LRS64` (`max over the LCP array`, `lrs_test.h:569-595`).
 ///
-/// This is the `W` used by the SP 800-90B §5.3 LRS **IID test** (which runs on
+/// This is the `W` used by the SP 800-90B §5.2.5 LRS **IID test** (which runs on
 /// the *literal* raw symbols, not the bitstring track — see
 /// [`crate::iid_lrs`]). It reuses the suffix-array + Kasai-LCP machinery
 /// (`sa_lcp`) the §6.3.6 estimator already builds, so the SA-IS implementation
@@ -932,8 +936,8 @@ pub fn lrs_length(text: &[u8]) -> usize {
 ///
 /// The EA tool asserts the data has a repeated substring (`v > 0`). Inputs too
 /// short to repeat (fewer than two bits, or no repeats) are not part of the
-/// parity contract and never arise for the EA datasets (each has ≥ 1e6 bits).
-/// For robustness this implementation does not panic: it returns
+/// parity contract and never arise for the EA datasets (the shortest has 10,000
+/// bits). For robustness this implementation does not panic: it returns
 /// [`LrsEstimate::unavailable`] (both estimates `-1.0`, the EA tool's
 /// estimate-failed sentinel).
 ///
@@ -954,9 +958,9 @@ pub fn lrs(symbols: &[u8], bits_per_symbol: u8) -> LrsEstimate {
 /// The suffix-array core is alphabet-agnostic and both estimates depend only on
 /// the symbols' substring-repetition structure (bijection-invariant), so no
 /// dense translation is needed — `saalgs` runs on the raw byte alphabet. The
-/// returned [`LrsEstimate`] carries both `t_tuple_min_entropy` and `min_entropy`
-/// (LRS), the literal-track inputs to `H_original`. Deterministic; does not
-/// panic.
+/// returned [`LrsEstimate`] carries both `t_tuple_min_entropy` and
+/// `lrs_min_entropy`, the literal-track inputs to `H_original`. Deterministic;
+/// does not panic.
 #[must_use]
 pub fn lrs_literal(symbols: &[u8]) -> LrsEstimate {
     saalgs(symbols)
@@ -986,8 +990,7 @@ mod tests {
     /// anchors are checked at the 1e-6 parity tolerance.
     const PARITY_EPS: f64 = 1.0e-6;
 
-    /// Tight epsilon for the exact integer intermediates (u, v, t) which must
-    /// reproduce the EA tool's values exactly (no floating point involved).
+    /// Run [`lrs`] on the reference dataset `name`; `None` when it is absent.
     fn lrs_of_file(name: &str) -> Option<LrsEstimate> {
         let row = REFERENCE_TABLE.iter().find(|r| r.name == name)?;
         let dir = resolve_datasets_dir(None);
@@ -1113,8 +1116,8 @@ mod tests {
         assert_eq!(v, 4, "LRS length of abracadabra should be 4 (abra)");
     }
 
-    /// Too-short input: no repeated substring -> unavailable sentinel
-    /// (both estimates -1.0), no panic.
+    /// Inputs shorter than two bits give the unavailable sentinel (both estimates
+    /// -1.0); a two-bit input without a repeat does not panic.
     #[test]
     fn too_short_input_is_unavailable() {
         for buf in [&[][..], &[0u8][..], &[1u8, 0u8][..]] {
@@ -1130,8 +1133,8 @@ mod tests {
 
     /// Literal-track parity: `lrs_literal` reproduces EA v1.1.8's "Literal
     /// t-Tuple" and "Literal LRS" min-entropy lines to within 1e-6 on every
-    /// multi-bit reference dataset (harvested 2026-06-16 via
-    /// `ea_non_iid -i -a -v -v`). Skips datasets absent on host.
+    /// multi-bit reference dataset (values from `ea_non_iid -i -a -v -v`). Skips
+    /// datasets absent on host.
     #[test]
     fn literal_parity_multibit() {
         // (dataset, EA "Literal t-Tuple", EA "Literal LRS").

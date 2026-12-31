@@ -6,9 +6,10 @@
 //! show a **dominant deterministic periodicity**? A clearly periodic noise
 //! stream (a stuck oscillator, an aliased clock, a sawtooth artifact) would
 //! contaminate any min-entropy claim, so a dominant period **fails pilot
-//! acceptance**. The full ≥10M-delta pairs/triplets independence analysis
-//! (ISC-120/ISC-121's 2D/3D min-entropy half) is a separate, deferred work item;
-//! this screen deliberately rides the cheap 1M pilot data.
+//! acceptance**. The ≥10M-delta pairs/triplets independence analysis
+//! (ISC-120/ISC-121's 2D/3D min-entropy half) is separate, in
+//! [`crate::independence`]; this screen deliberately rides the cheap 1M pilot
+//! data.
 //!
 //! It is **out of the cryptographic boundary** — pure offline analysis tooling,
 //! like the rest of `oxicrypt-maxwell`, and `#![forbid(unsafe_code)]` at the
@@ -50,19 +51,19 @@
 //! The two thresholds below are **deliberate engineering choices for a screen**,
 //! not values transcribed from SP 800-90B / 90C / an IG (the spec defines no
 //! such screen). They are set conservatively to catch *dominant* periodicity
-//! while not flagging ordinary noise, and they are expected to be **tuned
-//! against real pilot data** once the bare-metal collection runs. See each
-//! constant's docs for the reasoning, and the crate REVIEW-NEEDED note.
+//! while not flagging ordinary noise, and they are meant to be **tuned
+//! against real pilot data**. See each constant's docs for the reasoning.
 //!
-//! # Determinism and panic-freedom
+//! # Determinism
 //!
 //! The analysis is pure and deterministic: the same input bytes always yield the
-//! same [`PeriodicityReport`]. There is no RNG in the production path. The
-//! analysis functions never panic — degenerate inputs (empty, single-sample,
-//! constant) return a well-defined non-flagging report.
+//! same [`PeriodicityReport`]. There is no RNG in the production path.
+//! Degenerate inputs (empty, single-sample, constant) return a well-defined
+//! non-flagging report.
 
-/// Spectral-peak detector threshold: the largest non-DC power-spectrum bin must
-/// exceed this multiple of the **mean** non-DC bin power to be called dominant.
+/// Spectral-peak detector threshold: the largest power-spectrum bin at or above
+/// [`SPECTRAL_MIN_BIN`] must exceed this multiple of the **mean** bin power over
+/// the same band to be called dominant.
 ///
 /// **Engineering choice for a screen, not a spec constant.** Rationale: for an
 /// ideal white sequence the expected power is flat across bins, so the
@@ -72,7 +73,7 @@
 /// fraction of total power into one bin and drives the ratio into the hundreds
 /// or thousands. A factor of **50×** sits well above the white-noise ceiling and
 /// well below a true periodic line — a wide, defensible margin for a *dominant*
-/// component. Tune against real pilot data (see REVIEW-NEEDED).
+/// component. Tune against real pilot data.
 pub const SPECTRAL_PEAK_RATIO: f64 = 50.0;
 
 /// Lowest spectrum bin the spectral-peak detector searches — bins below this are
@@ -82,28 +83,28 @@ pub const SPECTRAL_PEAK_RATIO: f64 = 50.0;
 /// hunts a *dominant periodic line* (a stuck oscillator, an aliased clock). The
 /// lowest few bins instead capture **slow low-frequency drift** — a wandering
 /// block mean over the record — which is not a repeating period and is already
-/// covered by the autocorrelation detector when it is genuinely periodic. On
-/// real pilot data that drift concentrated in bins 1–4 and tripped the spectral
-/// ratio (peak-to-mean 145–174) despite a clean autocorrelation (~0.07), a false
-/// positive. Restricting the spectral search to bins `>= 8` measures peak-vs-mean
-/// *within the band the screen is actually about*, so drift no longer masquerades
-/// as a line. Excluding these bins from the mean as well as the peak keeps the
-/// ratio honest — leaving drift energy in the mean would deflate the ratio and
-/// mask a real high-band line.
+/// covered by the autocorrelation detector when it is genuinely periodic. Such
+/// drift can raise the spectral ratio far above the threshold while the
+/// autocorrelation stays low, which would be a false positive. Restricting the
+/// spectral search to bins `>= 8` measures peak-vs-mean *within the band the
+/// screen is actually about*, so drift does not masquerade as a line. Excluding
+/// these bins from the mean as well as the peak keeps the ratio honest — leaving
+/// drift energy in the mean would deflate the ratio and mask a real high-band
+/// line.
 ///
-/// **Why 8 and not 5.** The observed drift sat in bins 1–4; 8 is one octave above
+/// **Why 8.** Slow drift concentrates in the first few bins; 8 is one octave above
 /// bin 4, a deliberate margin so drift leaking a bin or two still falls inside the
-/// excluded band. The cost of that margin — a genuine periodic *line* whose
-/// fundamental lands in bins 1–7 is now invisible to **this** detector — is
-/// covered by the autocorrelation detector, which is left in place precisely as
-/// the low-order backstop: a dominant slow line is highly self-correlated at short
-/// lags (a bin-k line peaks the normalized autocorrelation near its period
-/// `n/k <= n/2`, and often at its half-period, both within the `n/4` lag cap for
-/// `k >= 2`), so it trips [`AUTOCORR_PEAK_THRESHOLD`] even though the spectral
-/// search skips it. What the spectral floor lets through is exactly the drift case
-/// — weak, distributed low-frequency energy that is *not* a dominant line — which
-/// is the whole point. See the `low_order_periodic_line_is_caught_by_autocorr_backstop`
-/// oracle. Tune against pilot data (see REVIEW-NEEDED).
+/// excluded band. The cost of that margin — the fundamental of a genuine periodic
+/// *line* in bins 1–7 is not searched by **this** detector — is covered by the
+/// autocorrelation detector, which is left in place precisely as the low-order
+/// backstop: a dominant slow line is highly self-correlated at short lags (the
+/// normalized autocorrelation of a bin-k line is about `cos(2π·k·lag/n)`, close to
+/// `1` at lag 1 for a small `k`), so it trips [`AUTOCORR_PEAK_THRESHOLD`] even
+/// though the spectral search skips its fundamental. What the spectral floor lets
+/// through is the drift case — weak, distributed low-frequency energy that is
+/// *not* a dominant line — which is the whole point. See the
+/// `low_order_periodic_line_is_caught_by_autocorr_backstop` oracle. Tune against
+/// pilot data.
 pub const SPECTRAL_MIN_BIN: usize = 8;
 
 /// Autocorrelation detector threshold: the largest **non-zero-lag** normalized
@@ -116,8 +117,7 @@ pub const SPECTRAL_MIN_BIN: usize = 8;
 /// `1.0` at its period. **0.5** is half the maximum possible correlation — a
 /// signal whose values are half-explained by a fixed-lag copy of themselves is
 /// unambiguously dominated by that period, while leaving an enormous margin
-/// above the `~1e-3` noise floor. Tune against real pilot data (see
-/// REVIEW-NEEDED).
+/// above the `~1e-3` noise floor. Tune against real pilot data.
 pub const AUTOCORR_PEAK_THRESHOLD: f64 = 0.5;
 
 /// Default cap on the autocorrelation lag range searched, as a fraction of the
@@ -142,7 +142,8 @@ pub struct PeriodicityReport {
     /// (`>= SPECTRAL_MIN_BIN`; `0` when the band is empty or not meaningful).
     pub peak_bin: usize,
     /// Power of the dominant searched bin divided by the mean bin power over the
-    /// same `SPECTRAL_MIN_BIN..=n/2` band. `0.0` for a flat/degenerate spectrum.
+    /// same `SPECTRAL_MIN_BIN..=n/2` band. `0.0` when the band is empty or has no
+    /// power.
     pub peak_to_mean_ratio: f64,
     /// Lag (in samples) of the largest non-zero-lag autocorrelation magnitude.
     pub peak_lag: usize,
@@ -184,8 +185,7 @@ impl PeriodicityReport {
 
 /// A minimal complex number (`re + i·im`) for the in-place FFT.
 ///
-/// Hand-rolled rather than pulling in a complex-number crate, matching the
-/// crate's zero-third-party-dependency posture.
+/// Hand-rolled, so the screen needs no complex-number crate.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Complex {
     re: f64,
@@ -248,9 +248,10 @@ fn next_pow2(n: usize) -> usize {
 /// transform (with `+i` twiddles); the caller applies the `1/N` scaling, so this
 /// routine itself is unscaled in both directions.
 ///
-/// Pure `f64` arithmetic, no allocation beyond the bit-reversal swap, and no
-/// panic: indexing uses checked `get`/`get_mut` with explicit fallbacks so a
-/// malformed length can never trigger an out-of-bounds panic.
+/// Pure `f64` arithmetic and no allocation. The butterflies use checked
+/// `get`/`get_mut` with explicit fallbacks. The bit-reversal swap stays in bounds
+/// for any length, because `j` only holds bits up to the highest set bit of
+/// `n >> 1` and `i < j`.
 #[allow(
     // Conventional FFT loop variables (n, i, j, k, w, len) — the short names
     // mirror the Danielson–Lanczos / Cooley–Tukey textbook formulation.
@@ -316,14 +317,14 @@ fn fft_in_place(buf: &mut [Complex], inverse: bool) {
 
 /// Run the FFT + autocorrelation periodicity screen over `samples`.
 ///
-/// `samples` are raw bytes, one symbol per byte (the Q2 `raw.bin` format). The
-/// signal is mean-removed, zero-padded to the next power of two, and transformed
-/// once; both detectors read off that single transform.
+/// `samples` are raw bytes, one symbol per byte. The signal is mean-removed,
+/// zero-padded to the next power of two, and transformed once; both detectors
+/// read off that single transform.
 ///
 /// Returns a [`PeriodicityReport`]; [`PeriodicityReport::flagged`] is the
 /// accept/reject bit. **Deterministic** — identical input bytes always produce
-/// an identical report. **Never panics**, including on empty, single-sample, or
-/// constant input (those return a non-flagging degenerate report).
+/// an identical report. Empty, single-sample and constant input return a
+/// non-flagging report.
 ///
 /// # Cost
 ///
@@ -507,8 +508,8 @@ mod tests {
         assert_eq!(next_pow2(1025), 2048);
     }
 
-    /// **FFT correctness sanity test** (proves the transform itself, à la the Q2
-    /// sha256-stub lesson — a wrong FFT would silently break the whole screen).
+    /// **FFT correctness sanity test** (checks the transform itself — a wrong FFT
+    /// would silently break the whole screen).
     ///
     /// A pure cosine at an exact FFT bin frequency must concentrate all its power
     /// in that one bin (and its Hermitian mirror). We build
@@ -637,11 +638,10 @@ mod tests {
 
     /// **Oracle (#102), low-frequency drift passes**: dominant white noise with a
     /// slow mean modulation across the record (energy in the lowest bins, but no
-    /// repeating period) must NOT be flagged. This is the pilot's block-mean
-    /// drift: a large low-bin spectral peak yet a clean autocorrelation. Before
-    /// the bin-8 floor the drift bin dominated and tripped the 50x ratio; with
-    /// [`SPECTRAL_MIN_BIN`] only the flat >=8 band is searched, so it passes —
-    /// reverting the floor makes this test fail, which is the point.
+    /// repeating period) must NOT be flagged. It has a large low-bin spectral
+    /// peak yet a clean autocorrelation. With [`SPECTRAL_MIN_BIN`] only the flat
+    /// band from bin 8 up is searched, so it passes; a search from bin 1 finds the
+    /// drift bin above the 50x ratio and fails this test.
     #[test]
     fn low_frequency_drift_below_bin8_passes() {
         const N: usize = 4096;
@@ -653,7 +653,7 @@ mod tests {
             .map(|(t, &b)| {
                 // Half-cycle mean modulation over the whole record -> energy in
                 // the lowest bins, riding on dominant white noise so the
-                // autocorrelation stays clean (like the pilot's block-mean wander).
+                // autocorrelation stays clean.
                 let ang = std::f64::consts::PI * (t as f64) / (N as f64);
                 let drift = ang.cos() * 40.0;
                 let v = 128.0 + drift + (f64::from(b) - 128.0);
@@ -669,7 +669,7 @@ mod tests {
             !r.flagged(),
             "low-frequency drift must pass the screen: {r:?}"
         );
-        // The reported peak now lands in the searched band, never a drift bin.
+        // The reported peak lands in the searched band, never a drift bin.
         assert!(
             r.peak_bin >= SPECTRAL_MIN_BIN,
             "peak bin {} must be within the searched band (>= {SPECTRAL_MIN_BIN})",
@@ -679,12 +679,12 @@ mod tests {
 
     /// **Oracle (#102 backstop), low-order line still caught**: a genuine periodic
     /// line whose fundamental is below [`SPECTRAL_MIN_BIN`] (the bins 1–7 the
-    /// spectral floor now skips) must still be flagged — the autocorrelation
-    /// detector is the low-order backstop. This proves the bin-8 floor did not
-    /// open a hole: slow *drift* passes, but a real low-order *period* does not. A
-    /// dominant bin-6 line is exact-bin (no spectral leakage into `>= 8`), so the
-    /// spectral detector legitimately ignores it, yet its short-lag
-    /// self-correlation trips the autocorrelation detector.
+    /// spectral floor skips) must still be flagged — the autocorrelation
+    /// detector is the low-order backstop. The fundamental of a dominant bin-6
+    /// line is outside the searched band (an exact bin, so it does not leak into
+    /// `>= 8`), yet its short-lag self-correlation trips the autocorrelation
+    /// detector. The test does not check the spectral flag: rounding the samples
+    /// to bytes adds harmonics inside the searched band.
     #[test]
     fn low_order_periodic_line_is_caught_by_autocorr_backstop() {
         const N: usize = 4096;

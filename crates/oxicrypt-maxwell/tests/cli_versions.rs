@@ -1,10 +1,9 @@
 //! ISC-62: the harness output records the maxwell and EA tool versions per run.
 //!
-//! The line is printed by `cmd_parity` and, before this, asserted nowhere — so a
-//! refactor could drop it, or stamp a literal that drifts from the crate version,
-//! and every test would stay green. Provenance of an evidence run depends on it:
-//! a parity table is only meaningful against the reference-tool version it was
-//! generated for.
+//! The line is printed by `cmd_parity`. Without this test a refactor could drop
+//! it, or stamp a literal that drifts from the crate version, and every other test
+//! would stay green. Provenance of an evidence run depends on it: a parity table
+//! is only meaningful against the reference-tool version it was generated for.
 //!
 //! Driven against an empty dataset directory, so it runs in milliseconds and
 //! needs no EA v1.1.8 bundle.

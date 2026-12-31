@@ -4,7 +4,7 @@
 //!
 //! This module ties together the three SP 800-90B §5 IID tests already built in
 //! `oxicrypt-maxwell` — the §5.1 permutation battery ([`crate::permutation`]),
-//! the §5.2 chi-square tests ([`crate::chi_square`]), and the §5.3 LRS IID test
+//! the §5.2 chi-square tests ([`crate::chi_square`]), and the §5.2.5 LRS IID test
 //! ([`crate::iid_lrs`]) — into a single IID/non-IID verdict, and then selects the
 //! reported per-bit min-entropy from the appropriate estimator family:
 //!
@@ -25,18 +25,20 @@
 //!
 //! - [`IidGateResult::min_entropy`] — the **per-bit** (controlling /
 //!   bitstring-track) value, the same number each estimator contributes to the
-//!   parity table ([`crate::parity`]) and the value used for the IID/non-IID
-//!   routing decision.
+//!   parity table ([`crate::parity`]). The branch that the three §5 tests select
+//!   decides which estimators supply it.
 //! - [`IidGateResult::assessed`] — the **per-symbol** [`AssessedMinEntropy`], the EA
 //!   tool's final `Assessed min entropy` headline `min(H_original, H_bitstring ×
 //!   word_size)`. `H_original` is the literal-track assessment — MCV-literal on the
 //!   IID branch (EA `iid_main`), the §6.3 literal-suite minimum
 //!   ([`crate::h_original`]) on the non-IID branch (EA `non_iid_main`);
 //!   `H_bitstring` is the per-bit controlling value above; `word_size` is
-//!   `bits_per_symbol`. For 1-bit data the literal and bitstring tracks coincide,
-//!   so the assessed number equals the per-bit value (`word_size == 1`, no
+//!   `bits_per_symbol`. For 1-bit data there is no separate bitstring track, so
+//!   the assessed number is `H_original` alone (`word_size == 1`, no
 //!   `H_bitstring` scaling — matching EA's "no `H_bitstring` assessment for binary
-//!   data").
+//!   data"). On the IID branch it equals the per-bit value. On the non-IID branch
+//!   it can be higher: [`crate::h_original`] leaves out Collision, Markov, and
+//!   Compression, which the per-bit value and the EA tool include for binary data.
 //!
 //! # Controlling-track values (matching the parity table)
 //!
@@ -81,7 +83,8 @@ pub enum Branch {
 }
 
 /// The EA tool's final per-**symbol** "Assessed min entropy" headline and its
-/// inputs: `per_symbol = min(h_original, h_bitstring × word_size)`.
+/// inputs: `per_symbol = min(h_original, h_bitstring × word_size)`. For 1-bit data
+/// `per_symbol` is `h_original` alone.
 ///
 /// Exposing the components (not just `per_symbol`) lets a consumer recompute and
 /// audit the headline without re-running the gate — this is the reported-number
@@ -90,7 +93,8 @@ pub enum Branch {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AssessedMinEntropy {
     /// The EA "Assessed min entropy" headline, per symbol:
-    /// `min(h_original, h_bitstring × word_size)`.
+    /// `min(h_original, h_bitstring × word_size)`. For 1-bit data it is
+    /// `h_original` alone.
     pub per_symbol: f64,
     /// `H_original` — the literal-track assessment (per symbol). MCV-literal on the
     /// IID branch; the §6.3 literal-suite minimum ([`crate::h_original`]) on the
@@ -114,7 +118,7 @@ pub struct IidGateResult {
     pub permutation_passed: bool,
     /// §5.2 chi-square tests verdict ([`crate::chi_square::ChiSquareResult::passed`]).
     pub chi_square_passed: bool,
-    /// §5.3 LRS IID test verdict ([`crate::iid_lrs::LrsIidResult::passed`]).
+    /// §5.2.5 LRS IID test verdict ([`crate::iid_lrs::LrsIidResult::passed`]).
     pub lrs_passed: bool,
     /// `true` iff all three §5 tests passed.
     pub is_iid: bool,
@@ -156,8 +160,12 @@ fn mcv_controlling(result: &McvResult) -> f64 {
 ///
 /// # Panics
 ///
-/// Does not panic. `bits_per_symbol` outside `1..=8` is handled by the underlying
-/// estimators (MCV clamps it into range).
+/// Panics on the non-IID branch when `bits_per_symbol` is 1 (or 0) and an input
+/// of at least 4096 bytes holds a byte other than 0 or 1; see
+/// [`crate::multi_mcw::multi_mcw`]. The underlying estimators clamp
+/// `bits_per_symbol` into `1..=8`, but [`AssessedMinEntropy::word_size`] and the
+/// scaling to `per_symbol` use the value as given, so callers must pass a width
+/// in `1..=8`.
 #[must_use]
 pub fn iid_gate(data: &[u8], bits_per_symbol: u8) -> IidGateResult {
     // 1. The three §5 IID tests.
@@ -177,7 +185,9 @@ pub fn iid_gate(data: &[u8], bits_per_symbol: u8) -> IidGateResult {
         mcv_h
     } else {
         // non-IID branch (§6.3): the minimum over the full suite — the same
-        // controlling-track per-bit values the parity harness checks.
+        // controlling-track per-bit values the parity harness checks. An estimator
+        // that could not run returns the `-1.0` sentinel, which is not filtered
+        // here: on input too short for one of them the result is `-1.0`.
         let lrs_est = lrs(data, bits_per_symbol);
         let candidates = [
             mcv_h,
@@ -198,9 +208,9 @@ pub fn iid_gate(data: &[u8], bits_per_symbol: u8) -> IidGateResult {
     //    H_bitstring is the per-bit controlling value just routed (`min_entropy`);
     //    H_original is the literal-track assessment — MCV-literal on the IID branch
     //    (EA `iid_main`), the §6.3 literal-suite minimum on the non-IID branch (EA
-    //    `non_iid_main`). For 1-bit data the literal and bitstring tracks coincide,
-    //    so `bitstring` is `None`, `word_size` is 1, and the literal value is the
-    //    assessed number unscaled.
+    //    `non_iid_main`). For 1-bit data there is no separate bitstring track:
+    //    `bitstring` is `None`, `word_size` is 1, and `H_original` is the assessed
+    //    number unscaled.
     let h_original = if is_iid {
         mcv_result.literal.min_entropy
     } else {
@@ -236,13 +246,12 @@ pub fn iid_gate(data: &[u8], bits_per_symbol: u8) -> IidGateResult {
 /// assessment (already per symbol), `h_bitstring_per_bit` is the bitstring-track
 /// assessment (per bit) scaled up by `word_size` bits/symbol. Verified against
 /// `ea_iid -v -v -v` on the multi-bit reference datasets (rand4_short → 3.7900…,
-/// rand8_short → 7.0105…). For 1-bit data the literal and bitstring tracks coincide:
+/// rand8_short → 7.0105…). For 1-bit data there is no separate bitstring track:
 /// pass `None` and the literal value is returned unscaled (`word_size == 1`).
 ///
-/// **Policy STOP-AND-LEAVE (ISC-9):** this is the scaling *arithmetic* only. Which
-/// number is canonical at maxwell's tool boundary — the per-bit controlling value
-/// ([`IidGateResult::min_entropy`], unchanged) or this per-symbol assessed number —
-/// is an attended decision and is deliberately NOT wired into the gate output here.
+/// This is the scaling *arithmetic* only. [`iid_gate`] calls it and reports the
+/// result as [`AssessedMinEntropy::per_symbol`], beside the per-bit controlling
+/// value [`IidGateResult::min_entropy`].
 #[must_use]
 pub fn assessed_per_symbol_min_entropy(
     h_original_per_symbol: f64,
@@ -250,8 +259,8 @@ pub fn assessed_per_symbol_min_entropy(
     word_size: u8,
 ) -> f64 {
     match h_bitstring_per_bit {
-        // 1-bit data: the literal and bitstring tracks coincide, so the literal
-        // value already IS the per-symbol assessed number (word_size == 1).
+        // 1-bit data: no separate bitstring track, so the literal value is the
+        // per-symbol assessed number (word_size == 1).
         None => h_original_per_symbol,
         Some(bs) => h_original_per_symbol.min(bs * f64::from(word_size)),
     }
@@ -317,7 +326,7 @@ mod tests {
     /// final "Assessed min entropy" line to within 1e-6 on every multi-bit
     /// reference dataset — and crucially in the EA mode matching the gate's own
     /// branch verdict: the IID-classified datasets match `ea_iid -i -a -v -v`, the
-    /// non-IID ones match `ea_non_iid -i -a -v -v` (v1.1.8, harvested 2026-06-17).
+    /// non-IID ones match `ea_non_iid -i -a -v -v` (v1.1.8).
     /// This gates the full assembly: branch-selected H_original (MCV-literal on
     /// IID, §6.3 literal-suite min on non-IID), H_bitstring × word_size, and the
     /// outer min. Skips datasets absent on host.
@@ -401,9 +410,8 @@ mod tests {
     /// must route to [`Branch::NonIid`]. Skips if the dataset is absent.
     ///
     /// `#[ignore]` by default: the §5.1 permutation battery does NOT early-exit on
-    /// this dataset (a non-IID source can still have slow-to-decide statistics, so
-    /// it runs nearly the full 10,000 shuffles on 100k samples — ~460 s in the
-    /// unoptimized test build). The fast, always-on
+    /// this dataset (data that fails the test runs all 10,000 shuffles, here on
+    /// 100k samples — ~460 s in the unoptimized test build). The fast, always-on
     /// [`periodic_synthetic_routes_to_noniid`] covers the required clearly-non-IID
     /// routing assertion. Run this full-oracle check on demand with
     /// `cargo nextest run -p oxicrypt-maxwell --run-ignored all iid_gate`.

@@ -5,7 +5,7 @@
 //! `H = -log2(max(p, 1-p))`. We generate such sources deterministically and
 //! confirm the §6.3.1 MCV estimate recovers `H` (from below — the estimator's
 //! 99% upper-confidence bound on the mode probability makes its estimate a
-//! slight, bounded under-estimate of the analytic value, never an over-estimate).
+//! slight under-estimate of the analytic value for each of the fixed seeds here).
 
 // Test code: the `>> 11` keeps the value within f64's 53-bit mantissa (lossless),
 // and `expect` on a known-present track is a deliberate fatal-on-setup assertion.
@@ -13,7 +13,8 @@
 
 use oxicrypt_maxwell::mcv;
 
-/// SplitMix64 — deterministic, high-quality; low bit drives the Bernoulli draw.
+/// SplitMix64 — deterministic, high-quality; its top 53 bits drive the Bernoulli
+/// draw.
 fn sm64(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
     let mut z = *state;
@@ -41,8 +42,7 @@ fn analytic_min_entropy(p: f64) -> f64 {
 #[test]
 fn mcv_recovers_bernoulli_min_entropy() {
     let n = 1_000_000;
-    // (p, tolerance). Larger bias => tighter sampling, so a small absolute
-    // tolerance suffices; near-uniform needs a touch more slack for the CI term.
+    // (p, tolerance): the allowed absolute distance from the analytic value.
     let cases = [
         (0.5, 0.01),  // near-uniform: H = 1.0
         (0.75, 0.01), // H = -log2(0.75) ≈ 0.415

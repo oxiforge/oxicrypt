@@ -5,20 +5,22 @@
 //! The reference table ([`REFERENCE_TABLE`]) records, per dataset, the
 //! filename, declared bits-per-symbol, the dataset's SHA-256 (provenance), the
 //! EA tool's literal and (where applicable) bitstring MCV min-entropy values,
-//! the EA tool's **bitstring Collision** min-entropy value (SP 800-90B §6.3.2),
-//! the EA tool's **bitstring Markov** min-entropy value (SP 800-90B §6.3.3), and
-//! the EA tool's **bitstring Compression** min-entropy value (SP 800-90B
-//! §6.3.4). The harness loads each present dataset, verifies its SHA-256 against
-//! the recorded digest, computes both MCV tracks, the collision estimate, the
-//! Markov estimate, **and** the compression estimate, and compares all of them
-//! against the reference values at the pre-registered **1.0e-6 bits** absolute
-//! tolerance (`docs/estimator-parity-tolerances.md`).
+//! and its **bitstring** min-entropy value for each of the other §6.3
+//! estimators: Collision (SP 800-90B §6.3.2), Markov (§6.3.3), Compression
+//! (§6.3.4), t-Tuple (§6.3.5), LRS (§6.3.6), MultiMCW (§6.3.7), Lag (§6.3.8),
+//! MultiMMC (§6.3.9) and LZ78Y (§6.3.10). The harness loads each present
+//! dataset, verifies its SHA-256 against the recorded digest, computes every one
+//! of these estimates, and compares them with the reference values at the
+//! pre-registered **1.0e-6 bits** absolute tolerance
+//! (`docs/estimator-parity-tolerances.md`). For the three short datasets it also
+//! checks the §5.1 statistics, at the same figure relative or absolute, and the
+//! three §5 verdicts, exactly.
 //!
-//! The collision, Markov, and compression estimators all run on the bitstring
-//! track only (the EA tool calls `collision_test(data.bsymbols, …)`,
+//! Every estimator after MCV is compared on the bitstring track (for the first
+//! three, the EA tool calls `collision_test(data.bsymbols, …)`,
 //! `markov_test(data.bsymbols, …)`, and `compression_test(data.bsymbols, …)`),
-//! so every dataset — including 1-bit data — carries one collision, one Markov,
-//! and one compression reference value. The `normal` dataset is the collision
+//! so every dataset — including 1-bit data — carries one reference value for
+//! each of them. The `normal` dataset is the collision
 //! "Could Not Find p" edge case (collision min-entropy `1.0`); see
 //! [`crate::collision`]. The Markov and compression reference values are the
 //! verbose "min entropy" line of the EA tool's `selftest/*.res` files (the
@@ -62,13 +64,12 @@ pub const EA_TOOL_VERSION: &str = "1.1.8";
 
 /// Number of §5.1 permutation-battery L1 statistics checked for parity: all 19
 /// statistics (EA index `0..=18`), including the compression slot (EA index 18),
-/// which is now computed bit-exactly vs the EA tool.
+/// which is computed bit-exactly vs the EA tool.
 pub const PERM_STATS_PARITY_COUNT: usize = 19;
 
 /// Number of deterministic shuffles for the §5 L2 verdict parity check. Far
-/// below the spec [`crate::permutation::PERMS`] (10_000) because the three short
-/// datasets' verdicts are decided by extreme/deterministic statistics, not by a
-/// marginal shuffle count; keeps the harness fast while the verdict is stable.
+/// below the spec [`crate::permutation::PERMS`] (10_000), to keep the harness
+/// fast.
 pub const PERM_VERDICT_PARITY_SHUFFLES: usize = 1500;
 
 /// One row of the EA-tool reference table.
@@ -157,33 +158,33 @@ pub struct Reference {
     pub lz78y_min_entropy: f64,
     /// Optional SP 800-90B §5.1 **L1** parity reference: the 19 unpermuted
     /// permutation-battery statistics in EA index order `0..=18`, INCLUDING the
-    /// compression statistic (index 18), now computed bit-exactly vs the EA tool
+    /// compression statistic (index 18), computed bit-exactly vs the EA tool
     /// (pure-Rust bzip2 length). Recorded verbatim from the EA tool's
     /// `ea_iid -v -v -v` unpermuted-statistics block. Populated only for the
     /// three SHORT (10k-sample) datasets — the §5 battery is skipped for the
     /// 1M-sample datasets to keep the harness tractable; `None` elsewhere. When
     /// `Some`, `check_one` compares `permutation_stats(data).values[0..19]` to
-    /// these at a relative-or-absolute `PARITY_TOLERANCE_BITS` tolerance (the
-    /// excursion statistic, index 0, accumulates a long-double-vs-f64 delta that
-    /// a pure absolute tolerance would not cover; see `check_perm_stats`).
+    /// these at a relative-or-absolute `PARITY_TOLERANCE_BITS` tolerance (see
+    /// `check_section5`).
     pub perm_stats_ref: Option<[f64; 19]>,
-    /// Optional SP 800-90B §5.1 permutation-battery **L2 verdict** reference
-    /// (EA ground truth: `run_permutation(data, 1500).is_iid`). Populated only
-    /// for the three SHORT datasets; `None` elsewhere.
+    /// Optional SP 800-90B §5.1 permutation-battery **L2 verdict** reference: the
+    /// EA tool's verdict, compared with
+    /// `run_permutation(data, PERM_VERDICT_PARITY_SHUFFLES).is_iid`. Populated
+    /// only for the three SHORT datasets; `None` elsewhere.
     pub perm_verdict_ref: Option<bool>,
-    /// Optional SP 800-90B §5.2 chi-square IID **verdict** reference (EA ground
-    /// truth: `chi_square_tests(data).passed`). Populated only for the three
-    /// SHORT datasets; `None` elsewhere.
+    /// Optional SP 800-90B §5.2 chi-square IID **verdict** reference: the EA
+    /// tool's verdict, compared with `chi_square_tests(data).passed`. Populated
+    /// only for the three SHORT datasets; `None` elsewhere.
     pub chi_verdict_ref: Option<bool>,
-    /// Optional SP 800-90B §5.3 LRS IID **verdict** reference (EA ground truth:
-    /// `len_lrs_iid_test(data).passed`). Populated only for the three SHORT
-    /// datasets; `None` elsewhere.
+    /// Optional SP 800-90B §5.2.5 LRS IID **verdict** reference: the EA tool's
+    /// verdict, compared with `len_lrs_iid_test(data).passed`. Populated only for
+    /// the three SHORT datasets; `None` elsewhere.
     pub lrs_verdict_ref: Option<bool>,
 }
 
-/// The 11 EA-distribution reference datasets and their EA tool v1.1.8 MCV
-/// min-entropy values. Datasets are NIST-distributed and referenced by path,
-/// never vendored; the SHA-256 column is their provenance fingerprint.
+/// The 11 EA-distribution reference datasets and their EA tool v1.1.8 reference
+/// values. Datasets are NIST-distributed and referenced by path, never vendored;
+/// the SHA-256 column is their provenance fingerprint.
 // The §5.1 L1 reference statistics (`perm_stats_ref`) are recorded VERBATIM from
 // the EA tool's `ea_iid -v -v -v` output, which prints `long double` values; a
 // few (excursion, avgCollision) carry more decimal digits than an `f64` can
@@ -519,7 +520,7 @@ pub struct Section5Result {
     pub perm_verdict: bool,
     /// EA §5.2 chi-square IID verdict, reproduced and matched.
     pub chi_verdict: bool,
-    /// EA §5.3 LRS IID verdict, reproduced and matched.
+    /// EA §5.2.5 LRS IID verdict, reproduced and matched.
     pub lrs_verdict: bool,
 }
 
@@ -578,8 +579,9 @@ pub struct DatasetResult {
 }
 
 impl DatasetResult {
-    /// One-line human-readable summary, e.g.
-    /// `PASS rand8_short            lit Δ=0.0e0  bit Δ=0.0e0`.
+    /// One-line human-readable summary: the status, the dataset name and, for a
+    /// pass, the delta of each estimator, followed by the §5 results where the
+    /// dataset has them. A skip or a failure gives its reason instead.
     #[must_use]
     pub fn line(&self) -> String {
         match &self.outcome {
@@ -733,8 +735,7 @@ fn verify_provenance(reference: &Reference, data: &[u8]) -> Result<(), String> {
 ///
 /// Returns `(literal_delta, bitstring_delta)` on success, or the same failure
 /// message `check_one` would emit on a tolerance breach or a track-presence
-/// mismatch. Extracted from `check_one` so that function stays within the line
-/// budget; the comparison logic is byte-for-byte the same.
+/// mismatch.
 fn check_mcv(reference: &Reference, data: &[u8]) -> Result<(f64, Option<f64>), String> {
     let result: McvResult = mcv(data, reference.bits_per_symbol);
 
@@ -781,7 +782,6 @@ fn check_mcv(reference: &Reference, data: &[u8]) -> Result<(f64, Option<f64>), S
 ///
 /// Returns the absolute delta on success, or the same failure message
 /// `check_one` would emit when the collision delta exceeds the tolerance.
-/// Extracted from `check_one` so that function stays within the line budget.
 fn check_collision(reference: &Reference, data: &[u8]) -> Result<f64, String> {
     let collision_est = collision(data, reference.bits_per_symbol);
     let collision_delta = (collision_est.min_entropy - reference.collision_min_entropy).abs();
@@ -800,7 +800,6 @@ fn check_collision(reference: &Reference, data: &[u8]) -> Result<f64, String> {
 ///
 /// Returns the absolute delta on success, or the same failure message
 /// `check_one` would emit when the Markov delta exceeds the tolerance.
-/// Extracted from `check_one` so that function stays within the line budget.
 fn check_markov(reference: &Reference, data: &[u8]) -> Result<f64, String> {
     let markov_est = markov(data, reference.bits_per_symbol);
     let markov_delta = (markov_est.min_entropy - reference.markov_min_entropy).abs();
@@ -821,7 +820,6 @@ fn check_markov(reference: &Reference, data: &[u8]) -> Result<f64, String> {
 /// `check_one` would emit when the compression delta exceeds the tolerance, or
 /// when the estimator unexpectedly reports insufficient data (a negative
 /// `min_entropy`) for a dataset the reference table declares a value for.
-/// Extracted from `check_one` so that function stays within the line budget.
 fn check_compression(reference: &Reference, data: &[u8]) -> Result<f64, String> {
     let compression_est = compression(data, reference.bits_per_symbol);
     // A negative min-entropy is the EA tool's "not enough samples" sentinel; the
@@ -853,8 +851,7 @@ fn check_compression(reference: &Reference, data: &[u8]) -> Result<f64, String> 
 /// estimator unexpectedly reports an estimate could not run (a negative
 /// `min_entropy`) for a dataset the reference table declares a value for. Both
 /// estimates come from one [`crate::lrs::lrs`] call, mirroring the EA tool's
-/// single `SAalgs` invocation. Extracted from `check_one` so that function stays
-/// within the line budget.
+/// single `SAalgs` invocation.
 fn check_lrs_pair(reference: &Reference, data: &[u8]) -> Result<(f64, f64), String> {
     let est = lrs(data, reference.bits_per_symbol);
 
@@ -901,14 +898,13 @@ fn check_lrs_pair(reference: &Reference, data: &[u8]) -> Result<(f64, f64), Stri
 /// Returns the absolute delta on success, or the same failure message
 /// `check_one` would emit when the MultiMCW delta exceeds the tolerance, or when
 /// the estimator unexpectedly reports it could not run (a negative `min_entropy`)
-/// for a dataset the reference table declares a value for. Extracted from
-/// `check_one` so that function stays within the line budget.
+/// for a dataset the reference table declares a value for.
 fn check_multi_mcw(reference: &Reference, data: &[u8]) -> Result<f64, String> {
     let est = multi_mcw(data, reference.bits_per_symbol);
     let got = est.min_entropy();
     // A negative min-entropy is the EA tool's "estimate could not run" sentinel
-    // (fewer than 4096 samples); the reference table only declares values for the
-    // ≥ 1e6-bit datasets, so a negative here is a genuine mismatch.
+    // (fewer than 4096 samples); every dataset in the reference table has at least
+    // 10,000 bits, so a negative here is a genuine mismatch.
     if got < 0.0 {
         return Err(format!(
             "MultiMCW reported could-not-run (min_entropy {got}), but reference declares {}",
@@ -932,14 +928,13 @@ fn check_multi_mcw(reference: &Reference, data: &[u8]) -> Result<f64, String> {
 /// Returns the absolute delta on success, or the same failure message
 /// `check_one` would emit when the Lag delta exceeds the tolerance, or when the
 /// estimator unexpectedly reports it could not run (a negative `min_entropy`) for
-/// a dataset the reference table declares a value for. Extracted from `check_one`
-/// so that function stays within the line budget.
+/// a dataset the reference table declares a value for.
 fn check_lag(reference: &Reference, data: &[u8]) -> Result<f64, String> {
     let est = lag(data, reference.bits_per_symbol);
     let got = est.min_entropy();
     // A negative min-entropy is the "estimate could not run" sentinel (fewer than
-    // 2 samples); the reference table only declares values for the ≥ 1e6-bit
-    // datasets, so a negative here is a genuine mismatch.
+    // 2 samples); every dataset in the reference table has at least 10,000 bits,
+    // so a negative here is a genuine mismatch.
     if got < 0.0 {
         return Err(format!(
             "Lag reported could-not-run (min_entropy {got}), but reference declares {}",
@@ -963,14 +958,13 @@ fn check_lag(reference: &Reference, data: &[u8]) -> Result<f64, String> {
 /// Returns the absolute delta on success, or the same failure message `check_one`
 /// would emit when the MultiMMC delta exceeds the tolerance, or when the estimator
 /// unexpectedly reports it could not run (a negative `min_entropy`) for a dataset
-/// the reference table declares a value for. Extracted from `check_one` so that
-/// function stays within the line budget.
+/// the reference table declares a value for.
 fn check_multi_mmc(reference: &Reference, data: &[u8]) -> Result<f64, String> {
     let est = multi_mmc(data, reference.bits_per_symbol);
     let got = est.min_entropy();
     // A negative min-entropy is the EA tool's "estimate could not run" sentinel
-    // (fewer than 4 samples); the reference table only declares values for the
-    // ≥ 1e6-bit datasets, so a negative here is a genuine mismatch.
+    // (fewer than 4 samples); every dataset in the reference table has at least
+    // 10,000 bits, so a negative here is a genuine mismatch.
     if got < 0.0 {
         return Err(format!(
             "MultiMMC reported could-not-run (min_entropy {got}), but reference declares {}",
@@ -994,14 +988,13 @@ fn check_multi_mmc(reference: &Reference, data: &[u8]) -> Result<f64, String> {
 /// Returns the absolute delta on success, or the same failure message `check_one`
 /// would emit when the LZ78Y delta exceeds the tolerance, or when the estimator
 /// unexpectedly reports it could not run (a negative `min_entropy`) for a dataset
-/// the reference table declares a value for. Extracted from `check_one` so that
-/// function stays within the line budget.
+/// the reference table declares a value for.
 fn check_lz78y(reference: &Reference, data: &[u8]) -> Result<f64, String> {
     let est = lz78y(data, reference.bits_per_symbol);
     let got = est.min_entropy();
     // A negative min-entropy is the EA tool's "estimate could not run" sentinel
-    // (fewer than B_len + 3 samples); the reference table only declares values for
-    // the ≥ 1e6-bit datasets, so a negative here is a genuine mismatch.
+    // (fewer than B_len + 3 samples); every dataset in the reference table has at
+    // least 10,000 bits, so a negative here is a genuine mismatch.
     if got < 0.0 {
         return Err(format!(
             "LZ78Y reported could-not-run (min_entropy {got}), but reference declares {}",
@@ -1030,15 +1023,10 @@ fn check_lz78y(reference: &Reference, data: &[u8]) -> Result<f64, String> {
 ///
 /// **L1 (§5.1 statistics).** Compares `permutation_stats(data).values[0..19]` to
 /// `perm_stats_ref` (all 19 statistics, including the compression slot at index
-/// 18, now computed bit-exactly vs the EA tool). The tolerance is **relative-or-absolute**
+/// 18, computed bit-exactly vs the EA tool). The tolerance is **relative-or-absolute**
 /// at [`PARITY_TOLERANCE_BITS`] (`1e-6`): a statistic passes when
-/// `|got - ref| <= 1e-6` OR `|got - ref| <= 1e-6 * |ref|`. The relative arm is
-/// required for the excursion statistic (index 0), which carries a
-/// long-double-vs-f64 accumulation delta of up to ~3e-8 absolute on the
-/// 6638-scale `rand8_short` value (a relative delta of ~5e-12) — far inside the
-/// relative bound but it would breach a pure-absolute 1e-6 on some larger
-/// statistics' rounding. All other statistics are bit-exact or fp-noise and
-/// satisfy both arms.
+/// `|got - ref| <= 1e-6` OR `|got - ref| <= 1e-6 * |ref|`. The relative arm allows
+/// for floating-point rounding in the large statistics.
 ///
 /// **L2 (§5 verdicts).** Reproduces the three §5 verdicts and asserts they equal
 /// the recorded EA ground truth:
@@ -1053,7 +1041,7 @@ fn check_section5(reference: &Reference, data: &[u8]) -> Result<Option<Section5R
     };
 
     // §5.1 L1: all 19 statistics (including the compression slot at EA index 18,
-    // now computed bit-exactly), relative-or-absolute tolerance. `ref_stats`
+    // computed bit-exactly), relative-or-absolute tolerance. `ref_stats`
     // carries all 19, matching the 19-element `values`/`TEST_NAMES` arrays one
     // for one (no panicking index).
     let got = permutation_stats(data).values;
@@ -1104,7 +1092,7 @@ fn check_section5(reference: &Reference, data: &[u8]) -> Result<Option<Section5R
         ));
     }
 
-    // §5.3 L2 verdict (LRS IID test).
+    // §5.2.5 L2 verdict (LRS IID test).
     let lrs_verdict = len_lrs_iid_test(data).passed;
     if let Some(ref_lrs) = reference.lrs_verdict_ref
         && lrs_verdict != ref_lrs
@@ -1333,10 +1321,10 @@ pub fn run_parity(dir: &Path) -> Vec<DatasetResult> {
 /// Reference datasets that are not **readable** in `dir`, by name, in table
 /// order.
 ///
-/// Every EA-anchored test in this crate reads its data from
-/// [`resolve_datasets_dir`] and treats an absent file as a skip, so an
-/// unprovisioned checkout runs the entire parity story against nothing and
-/// reports success. This is what the provisioning gate asserts on.
+/// The per-estimator EA-anchored tests in this crate read their data from
+/// [`resolve_datasets_dir`] and treat an absent file as a skip, so on an
+/// unprovisioned checkout each of them passes having compared nothing. This is
+/// what the provisioning gate asserts on.
 ///
 /// The probe is `File::open`, not `Path::is_file`. A file whose metadata is
 /// visible but whose contents are not — mode `000`, a broken ACL, a dangling
@@ -1365,10 +1353,9 @@ pub fn missing_datasets(dir: &Path) -> Vec<&'static str> {
 /// **It is process environment, not a per-invocation act.** An export in a shell
 /// rc, a CI profile, or a `.env` disarms the completeness check for every
 /// subsequent run, and a caller reading only the exit code sees nothing. Every
-/// check that honours it therefore says in words — on both stdout and stderr —
-/// that the run is not evidence, and no claim anywhere may rest on the exit code
-/// alone. See `docs/security-policy/security-policy.md`, which states the
-/// evidence-producing invocation explicitly rather than deriving it from an exit.
+/// check that honours it therefore says in words that the run is not evidence —
+/// `maxwell parity` on both stdout and stderr, the tests on stderr — and no claim
+/// anywhere may rest on the exit code alone.
 #[must_use]
 pub fn datasets_optional() -> bool {
     std::env::var("OXICRYPT_EA_DATA_OPTIONAL").is_ok_and(|v| v == "1")
@@ -1458,10 +1445,9 @@ mod tests {
     /// The standing full-suite parity gate: every estimator in the reference
     /// table against all 11 EA v1.1.8 datasets, both tracks, within 1e-6.
     ///
-    /// **Absence is a failure, not a skip.** This test previously treated an
-    /// absent dataset as an accepted outcome, which made it indistinguishable
-    /// from a run that compared nothing: an empty dataset directory produced
-    /// 11 SKIPs, zero failures, and a green `test result: ok`. A gate that can
+    /// **Absence is a failure, not a skip.** If an absent dataset were an accepted
+    /// outcome, a run that compared nothing would look like a pass: an empty
+    /// dataset directory gives 11 SKIPs and zero failures. A gate that can
     /// pass vacuously is not a gate, and this one guards the estimator parity
     /// the whole entropy assessment rests on. The completeness assertion below
     /// is its positive control — it fails unless all 11 datasets were actually
@@ -1522,7 +1508,7 @@ mod tests {
             }
         }
 
-        // The positive control. Without it the three assertions above are all
+        // The positive control. Without it the two checks above are both
         // vacuously satisfiable by comparing nothing at all.
         let missing: Vec<&str> = results
             .iter()
@@ -1554,7 +1540,7 @@ mod tests {
     /// bundle is not fully present.
     ///
     /// This exists because the skip-on-absence pattern is not confined to the
-    /// parity table. **33 such arms across 15 files** resolve their data through
+    /// parity table. Many tests resolve their data through
     /// [`resolve_datasets_dir`] and return quietly when the file is missing: the
     /// per-estimator anchors in `chi_square`, `collision`, `compression`,
     /// `iid_lrs`, `lag`, `lib`, `lrs`, `lz78y`, `markov`, `multi_mcw`,
@@ -1562,10 +1548,9 @@ mod tests {
     /// `iid_gate::assessed_assembly_matches_ea_on_multi_bit_datasets` — which
     /// even counts what it checked into a local and then only *prints* when the
     /// count is zero. On an unprovisioned host every one of them passes having
-    /// compared nothing, and that ~20-minute assembly parity finishes in
-    /// milliseconds.
+    /// compared nothing.
     ///
-    /// Rather than rewrite 33 call sites, this single fast test states the
+    /// Rather than change every call site, this single fast test states the
     /// precondition they all share: it fails in milliseconds naming exactly what
     /// is absent, instead of leaving a green suite that proved nothing. The
     /// individual skips then become harmless, because the suite as a whole
@@ -1583,9 +1568,9 @@ mod tests {
     ///
     /// What this gate does NOT check is dataset *identity* — only presence.
     /// `REFERENCE_TABLE` carries a SHA-256 per row and
-    /// [`check_one`] verifies it, so wrong-but-present content fails downstream
-    /// in every anchor rather than passing green; hashing 11 files here would
-    /// duplicate that for no additional coverage.
+    /// [`check_one`] verifies it, so wrong-but-present content fails
+    /// `parity_table_within_tolerance`; hashing 11 files here would duplicate
+    /// that for no additional coverage.
     #[test]
     fn ea_dataset_suite_is_provisioned() {
         // Internal positive control. `missing_datasets` filters `REFERENCE_TABLE`,
@@ -1671,8 +1656,9 @@ mod tests {
                     r.name
                 );
             }
-            // Collision is a bitstring (binary) min-entropy in (0, 1]: H = -log2(p)
-            // with p ∈ [0.5, 1], so 0 < H ≤ 1 always.
+            // Collision is a bitstring (binary) min-entropy: H = -log2(p) with
+            // p ∈ [0.5, 1], so 0 ≤ H ≤ 1. No EA dataset reaches p = 1, so H > 0
+            // here.
             assert!(
                 r.collision_min_entropy > 0.0 && r.collision_min_entropy <= 1.0,
                 "{}: collision min-entropy {} out of (0, 1]",
@@ -1716,8 +1702,8 @@ mod tests {
             // MultiMCW is a per-bit (bitstring-track) prediction min-entropy in
             // (0, 1]: H = -log2(max(1/2, p_global', p_local)) with the inner max
             // in [0.5, 1] for binary data, so 0 <= H <= 1. Every EA dataset runs
-            // the estimator (>= 1e6 bits) and is non-degenerate, so H > 0 here;
-            // `normal` reaches the ceiling at exactly 1.0.
+            // the estimator (at least 10,000 bits) and is non-degenerate, so H > 0
+            // here; `normal` reaches the ceiling at exactly 1.0.
             assert!(
                 r.multi_mcw_min_entropy > 0.0 && r.multi_mcw_min_entropy <= 1.0,
                 "{}: MultiMCW min-entropy {} out of (0, 1]",
@@ -1727,7 +1713,8 @@ mod tests {
             // Lag is a per-bit (bitstring-track) prediction min-entropy in
             // (0, 1]: H = -log2(max(1/2, p_global', p_local)) with the inner max
             // in [0.5, 1] for binary data, so 0 <= H <= 1. Every EA dataset runs
-            // the estimator (>= 1e6 bits) and is non-degenerate, so H > 0 here.
+            // the estimator (at least 10,000 bits) and is non-degenerate, so H > 0
+            // here.
             assert!(
                 r.lag_min_entropy > 0.0 && r.lag_min_entropy <= 1.0,
                 "{}: Lag min-entropy {} out of (0, 1]",
@@ -1737,7 +1724,8 @@ mod tests {
             // MultiMMC is a per-bit (bitstring-track) prediction min-entropy in
             // (0, 1]: H = -log2(max(1/2, p_global', p_local)) with the inner max
             // in [0.5, 1] for binary data, so 0 <= H <= 1. Every EA dataset runs
-            // the estimator (>= 1e6 bits) and is non-degenerate, so H > 0 here.
+            // the estimator (at least 10,000 bits) and is non-degenerate, so H > 0
+            // here.
             assert!(
                 r.multi_mmc_min_entropy > 0.0 && r.multi_mmc_min_entropy <= 1.0,
                 "{}: MultiMMC min-entropy {} out of (0, 1]",
@@ -1747,7 +1735,8 @@ mod tests {
             // LZ78Y is a per-bit (bitstring-track) prediction min-entropy in
             // (0, 1]: H = -log2(max(1/2, p_global', p_local)) with the inner max
             // in [0.5, 1] for binary data, so 0 <= H <= 1. Every EA dataset runs
-            // the estimator (>= 1e6 bits) and is non-degenerate, so H > 0 here.
+            // the estimator (at least 10,000 bits) and is non-degenerate, so H > 0
+            // here.
             assert!(
                 r.lz78y_min_entropy > 0.0 && r.lz78y_min_entropy <= 1.0,
                 "{}: LZ78Y min-entropy {} out of (0, 1]",
@@ -1776,7 +1765,7 @@ mod tests {
                 r.name
             );
             // Declared §5.1 L1 statistics must all be finite — including the
-            // compression slot (index 18), now a real bzip2 length in the
+            // compression slot (index 18), a real bzip2 length in the
             // 19-element reference array.
             if let Some(stats) = r.perm_stats_ref {
                 assert_eq!(stats.len(), PERM_STATS_PARITY_COUNT);

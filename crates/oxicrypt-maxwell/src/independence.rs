@@ -35,16 +35,19 @@
 //!    12-bit symbols exceed the estimator wire), plus the plain
 //!    `−log₂(max p̂)` precedent form. The per-delta value takes the minimum over
 //!    phases — a phase-locked artifact cannot hide in the sampling alignment.
-//! 3. **The shuffled-baseline control.** Every measured value is paired with the
-//!    same statistic computed on **deterministically shuffled** copies of the
-//!    input (the ISC-134 discipline — one documented master seed,
-//!    bit-reproducible; the MCV legs use a K = 10 ensemble, the pair-suite leg a
-//!    single documented one-draw null). Shuffling preserves the marginal
-//!    distribution and destroys serial dependence, and — being same-n,
-//!    same-alphabet — carries identical finite-sample bias. The reviewer-facing
-//!    proximity evidence is the **measured-vs-null deficit**. A deficit can be
-//!    driven by benign nonstationary drift, not only exploitable dependence — the
-//!    FFT half and the reviewer decide which.
+//! 3. **The shuffled-baseline control.** The plain tuple-MCV values and the
+//!    pair-suite minimum are compared with a null computed on
+//!    **deterministically shuffled** copies of the input (the ISC-134 discipline —
+//!    one documented master seed, bit-reproducible). Shuffling preserves the
+//!    marginal distribution and destroys serial dependence. The MCV legs use a
+//!    K = 10 ensemble, and their null has the same `n`, the same alphabet and the
+//!    same statistic, minimum over phases included. The pair-suite leg uses a
+//!    single documented one-draw null, taken at phase 0 only, while its measured
+//!    value is the minimum over both phases. The confidence-bound values and the
+//!    1-D suite have no null. The reviewer-facing proximity evidence is the
+//!    **measured-vs-null deficit**. A deficit can be driven by benign
+//!    nonstationary drift, not only exploitable dependence — the FFT half and the
+//!    reviewer decide which.
 //!
 //! # Gate (claim-anchored FLAG — engineering, not spec)
 //!
@@ -76,7 +79,7 @@
 //! `run_utc`) always yield an identical report and identical sidecar bytes. The
 //! shuffle is seeded from a fixed nothing-up-my-sleeve master
 //! ([`INDEPENDENCE_MASTER_SEED`]) and never reads any entropy source. The analysis
-//! never panics — degenerate inputs (too short to form a tuple) return a
+//! never panics — degenerate inputs (too short to form a triplet) return a
 //! well-defined non-flagging degenerate report, and non-finite intermediates are
 //! serialized as JSON `null`. The sidecar `"degenerate"` field is authoritative
 //! from the report alone; a benign non-finite diagnostic value never sets it.
@@ -149,10 +152,7 @@ pub const SUITE_LABELS: [&str; 7] = [
 /// it; callers reaching this function directly are responsible for it.
 ///
 /// Given that precondition the largest code is `2^(k·bits) − 1`, i.e. `2^24 − 1`
-/// at `k = 3, bits = 8` and smaller for every other combination. (An earlier
-/// version of this comment asserted "no code exceeds `2^24`" unconditionally,
-/// which was true only at `bits = 8` and only because a wider symbol cannot exist
-/// there — precisely the case that hid #152.)
+/// at `k = 3, bits = 8` and smaller for every other combination.
 ///
 /// Deterministic; never panics (checked shifts, `.get()` access, saturating
 /// index arithmetic).
@@ -200,9 +200,8 @@ pub(crate) fn tuple_codes(symbols: &[u8], bits: u8, k: usize, phase: usize) -> V
 )]
 fn pair_bytes(symbols: &[u8], bits: u8, phase: usize) -> Vec<u8> {
     // Direct `u8` encoding — no `Vec<u64>` intermediate. `2·bits ≤ 8` (caller
-    // precondition) ⇒ each pair code fits `u8`; the `u16` shift then `as u8`
-    // reproduces `tuple_codes(.., 2, phase) as u8` byte-for-byte (the O3/O4
-    // encoder KATs assert this). `get`/`saturating_add` mirror `tuple_codes`,
+    // precondition) ⇒ each pair code fits `u8`. The packing is the one
+    // `tuple_codes` uses for `k = 2`. `get`/`saturating_add` mirror `tuple_codes`,
     // staying clear of the crate's `arithmetic_side_effects` wall.
     let shift = u32::from(bits);
     let n = symbols.len();
@@ -255,13 +254,13 @@ fn plain_min_entropy(mode_count: u64, total: u64) -> f64 {
 fn mcv_from_codes(codes: &[u64], alphabet: usize) -> (McvEstimate, f64, usize) {
     // Mode count via a histogram, choosing storage by alphabet size. Small
     // alphabets index a DENSE array directly (a `memset` + array writes, faster
-    // than hashing every code) — this is every pair leg and the small-`bits`
-    // triplet legs. Only a LARGE alphabet — the 8-bit triplet leg's `1<<24`
-    // (~134 MB) — uses a SPARSE `HashMap`, so we never zero a giant mostly-empty
-    // array (the #127 pathology). Both branches keep the `c < alphabet` drop
-    // guard and read `max` over the counts, so the mode — and the MCV estimate —
-    // is identical whichever path runs (the O3 bit-identity oracle exercises the
-    // dense branch; the branches share their counting logic).
+    // than hashing every code) — this is every pair leg and the triplet legs up
+    // to 5 bits. The triplet legs at 6, 7 and 8 bits (`1<<18` to `1<<24` slots,
+    // ~134 MB at the top) use a SPARSE `HashMap`, so we never zero a giant
+    // mostly-empty array. Both branches keep the `c < alphabet` drop guard and
+    // read `max` over the counts, so the mode — and the MCV estimate — is the
+    // same whichever path runs (`o3_internal_bit_identity` exercises the dense
+    // branch, `mcv_from_codes_sparse_branch_exact` the sparse one).
     const DENSE_ALPHABET_MAX: usize = 1 << 16; // 65_536 u64 slots = 512 KiB
     let total = codes.len() as u64;
     // Occupancy is read off the same histogram as the mode, so the two can
@@ -334,7 +333,7 @@ fn tuple_mcv_per_phase(symbols: &[u8], bits: u8, k: usize) -> (Vec<f64>, Vec<f64
     (bounded, plain, phase0_occupancy)
 }
 
-/// Minimum over a slice, ignoring nothing (an empty slice yields `+∞`).
+/// Minimum over a slice. An empty slice yields `+∞`; `f64::min` skips a NaN.
 fn min_over(values: &[f64]) -> f64 {
     values.iter().copied().fold(f64::INFINITY, f64::min)
 }
@@ -436,8 +435,8 @@ fn plain_per_delta(symbols: &[u8], bits: u8) -> [f64; 3] {
 /// shuffled-baseline null.
 ///
 /// Deterministic (fixed [`INDEPENDENCE_MASTER_SEED`]). `k_shuffles == 0` yields a
-/// zeroed null (used by the oracle bit-identity paths that do not need the
-/// control).
+/// zeroed null, which leaves the deficits without meaning (used by the
+/// analytic-recovery tests, which do not need the control).
 #[must_use]
 pub fn mcv_leg(symbols: &[u8], bits: u8, k_shuffles: usize) -> McvLeg {
     let (b1, p1, _) = tuple_mcv_per_phase(symbols, bits, 1);
@@ -556,7 +555,8 @@ pub struct PairSuiteLeg {
     pub min_per_delta: f64,
     /// `min_per_delta − suite_min_1d` — the structure evidence (both suite-derived).
     pub structure_deficit_vs_1d: f64,
-    /// Whole-pair suite minimum on the single shuffled-baseline draw.
+    /// Whole-pair suite minimum on the single shuffled-baseline draw, at phase 0
+    /// only.
     pub null_min: f64,
     /// `null_min/2 − min_per_delta` — positive signals pair-level structure.
     pub deficit_vs_null: f64,
@@ -565,9 +565,9 @@ pub struct PairSuiteLeg {
 /// Run the literal §6.3 suite on `buf` (interpreted at `width` bits/symbol),
 /// reusing the exact per-estimator functions the `h_original` composition uses.
 ///
-/// The minimum matches [`crate::h_original`] (the `−1.0` sentinel is filtered
-/// before the minimum) — the pair-suite leg is bit-identical to those functions
-/// run directly on the encoded buffer.
+/// The `−1.0` sentinel is filtered before the minimum, as in
+/// [`crate::h_original`]. The per-estimator values are bit-identical to those
+/// functions run directly on the encoded buffer.
 #[must_use]
 fn run_suite(buf: &[u8], width: u8) -> SuiteResult {
     let sa = lrs::lrs_literal(buf);
@@ -601,8 +601,9 @@ pub fn suite_available(bits: u8) -> bool {
     pair_width(bits) <= 8
 }
 
-/// Compute the pair-suite leg (both phases + the methodology-matched 1-D suite +
-/// the single-draw shuffled null). The caller guarantees [`suite_available`].
+/// Compute the pair-suite leg: the suite at both phases and on the single-draw
+/// shuffled null (phase 0). `suite_min_1d` is the minimum of the same suite on the
+/// 1-D symbol stream. The caller guarantees [`suite_available`].
 #[must_use]
 fn pair_suite_leg(symbols: &[u8], bits: u8, suite_min_1d: f64) -> PairSuiteLeg {
     let width = pair_width(bits);
@@ -695,16 +696,16 @@ pub struct IndependenceReport {
     pub mcv: McvLeg,
     /// The claim, if `--claim` was supplied.
     pub claim: Option<f64>,
-    /// `true` when `min(pair_term, H₃_mcv/3) < claim` (the comparison; see
-    /// `advisory_only` for the exit).
+    /// `true` when `min(pair_term, H₃_mcv/3) < claim`, for a finite claim and a
+    /// report that is not degenerate (see `advisory_only` for the exit).
     pub flagged: bool,
     /// Which term drove the flag (legible cause).
     pub flag_cause: Option<FlagCause>,
     /// `true` when `n < PRECEDENT_MIN_SAMPLES` — the flag is advisory, exit stays
     /// SUCCESS.
     pub advisory_only: bool,
-    /// `true` when the input was too short to form tuples or a headline value was
-    /// non-finite.
+    /// `true` when the input was too short to form a triplet (`n < 3`) or a
+    /// headline value was non-finite.
     pub degenerate: bool,
 }
 
@@ -772,10 +773,10 @@ pub enum IndependenceError {
     /// this crate: `tuple_codes` does not mask, so a wider symbol packs into a
     /// code outside the `2^(k·bits)` alphabet, which the histogram drops while
     /// the denominator still counts it. The resulting min-entropy is computed
-    /// over a fraction of the data — at `bits = 4` over full-range bytes, 93% of
-    /// it — and is inflated by an arbitrary amount. Masking instead would
-    /// silently reinterpret the operator's data, which is worse for evidence
-    /// provenance than refusing.
+    /// over a fraction of the data — at `bits = 4` over uniform full-range bytes,
+    /// 15 codes in 16 are dropped — and is inflated by an arbitrary amount. Masking
+    /// instead would silently reinterpret the operator's data, which is worse for
+    /// evidence provenance than refusing.
     SymbolExceedsDeclaredWidth {
         /// The widest symbol present.
         max_symbol: u8,
@@ -910,9 +911,9 @@ pub fn analyze(
 
     // Gate. The FLAG decision uses `report.gate_value()` — the same source the
     // displayed gate value uses — so the two can never drift. A degenerate
-    // input never flags (its bounded values are 0-entropy sentinels, not
-    // evidence); a non-finite claim (defense-in-depth against a bad CLI value
-    // that slipped past `validate_claim`) never flags.
+    // input never flags (with no triplet, its triplet value is the `+∞` sentinel
+    // for "no samples", not evidence); a non-finite claim (defense-in-depth
+    // against a bad CLI value that slipped past `validate_claim`) never flags.
     if let Some(h) = claim
         && h.is_finite()
         && !report.degenerate
@@ -1039,8 +1040,8 @@ pub const SIDECAR_FILE: &str = "independence-results.json";
 /// `"degenerate"` field is authoritative from the report). The sidecar
 /// directory is created if absent. Returns the written path.
 #[allow(
-    // The hand-written JSON assembles many fields; splitting it would obscure the
-    // 1:1 correspondence with the frozen schema.
+    // `render_sidecar` assembles the JSON; this function creates the directory and
+    // writes the file.
     clippy::too_many_lines
 )]
 pub fn write_sidecar(
@@ -1063,6 +1064,8 @@ pub fn write_sidecar(
 /// [`write_sidecar`], factored out so the determinism oracle can compare bytes
 /// without touching the filesystem).
 #[must_use]
+// The hand-written JSON assembles many fields; splitting it would obscure the
+// 1:1 correspondence with the frozen schema.
 #[allow(clippy::too_many_lines)]
 pub fn render_sidecar(
     report: &IndependenceReport,
@@ -1540,10 +1543,7 @@ mod tests {
     /// Occupancy read off the histogram must equal a straight distinct-count of
     /// the same codes, on BOTH storage branches.
     ///
-    /// Nothing asserted occupancy before this test existed: the value was
-    /// produced by a separate `BTreeSet` walk that no oracle compared against
-    /// anything, so the suite would have passed with it broken. The two
-    /// branches are exercised by alphabet size, and each case carries a
+    /// The two branches are exercised by alphabet size, and each case carries a
     /// non-vacuity control — a distinct count equal to the code count would
     /// make the assertion true for the wrong reason.
     #[test]
@@ -1707,8 +1707,8 @@ mod tests {
                 // `is_err()` alone would pass for the wrong reason: the enum is
                 // `#[non_exhaustive]`, so a future variant would satisfy it. Assert
                 // the variant AND every field, at every width — the fields carry the
-                // operator to the offending sample and are otherwise pinned by only
-                // one fixture, at one width, with one offender.
+                // operator to the offending sample, and the other tests that assert
+                // them use 4 bits only.
                 let IndependenceError::SymbolExceedsDeclaredWidth {
                     max_symbol,
                     observed_bits,
@@ -1810,7 +1810,7 @@ mod tests {
     /// Advisory-only below 10M: a claim flag is computed but never exit-fails.
     #[test]
     fn advisory_below_precedent_minimum() {
-        // Concentrated data: gate value ≈ 0.99, so a claim of 2.0 flags.
+        // Concentrated data: the gate value is below 1, so a claim of 2.0 flags.
         let data = concentrated_symbols(20_000, 0x5555_5555_5555_5555);
         let r = analyze(&data, 4, Some(2.0)).expect("fixture fits 4 bits");
         assert!(r.advisory_only, "n<10M must be advisory");
@@ -1818,7 +1818,7 @@ mod tests {
         assert!(!r.exit_failure(), "advisory flag must not exit-fail");
     }
 
-    // ----- review-hardening oracles (evidence-integrity edges) -----
+    // ----- evidence-integrity edges -----
 
     /// `--claim` validation rejects the values that would subvert the gate:
     /// `NaN` (gate `< NaN` always false → any data passes) and `inf` (gate
@@ -1847,7 +1847,7 @@ mod tests {
     }
 
     /// Provenance parsing keeps a value containing escaped quotes/backslashes
-    /// intact (previously truncated at the first `\"`).
+    /// intact, not truncated at the first `\"`.
     #[test]
     fn metadata_parse_handles_escaped_quotes() {
         let text = r#"{ "boundary": "rack \"A\" primary", "oe_id": "line\\1" }"#;

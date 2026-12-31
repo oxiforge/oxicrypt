@@ -17,7 +17,7 @@ EA: `ea_iid [-i|-c] [-a|-t] [-v] [-q] [-l idx,n] <file> [bits]`
 | §6.1 most-common-value estimate | `maxwell mcv <file> <bits>` |
 | §5.1 permutation battery (19-stat IID test) | `maxwell iid-permutation <file>` |
 | §5.2 chi-square (independence + goodness-of-fit) | `maxwell chi-square <file>` |
-| §5.3 longest-repeated-substring IID test | `maxwell lrs-iid <file>` |
+| §5.2.5 longest-repeated-substring IID test | `maxwell lrs-iid <file>` |
 | combined §5 verdict + routed assessment (the `ea_iid` top-level result) | `maxwell iid-gate <file> <bits>` |
 
 ## ea_non_iid — non-IID-track assessment

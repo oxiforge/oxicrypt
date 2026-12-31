@@ -1,9 +1,9 @@
 //! SP 800-90B §6.3.7 **MultiMCW (Multi Most-Common-in-Window) prediction**
-//! min-entropy estimator (bitstring track).
+//! min-entropy estimator.
 //!
 //! This module reproduces the NIST `SP800-90B_EntropyAssessment` reference tool
 //! ("EA tool") v1.1.8 MultiMCW predictor (`cpp/non_iid/multi_mcw_test.h`)
-//! bit-for-bit, to within the pre-registered 1.0e-6 bits/estimator parity bound
+//! to within the pre-registered 1.0e-6 bits/estimator parity bound
 //! (`docs/estimator-parity-tolerances.md`). It is the first of the four §6.3.7–
 //! §6.3.10 **prediction** estimators; the shared min-entropy formula they all
 //! feed lives in [`crate::prediction`]. Like the rest of `oxicrypt-maxwell` it is
@@ -15,7 +15,7 @@
 //! Four sliding windows of sizes `W = {63, 255, 1023, 4095}` each track the most
 //! common value seen in their last `W[j]` samples ("the frequent"). A scoreboard
 //! records how often each window's prediction has been correct; the current
-//! "winner" is the window with the best recent score, and its frequent is the
+//! "winner" is the window with the best running score, and its frequent is the
 //! prediction for the next sample. The estimator counts `C` correct predictions
 //! out of `N = len − W[0]` predictions and the longest run `max_run_len` of
 //! consecutive correct predictions, then feeds `(C, N, max_run_len, k)` into the
@@ -44,22 +44,23 @@
 //!
 //! # Input convention
 //!
-//! Datasets are raw bytes, **one symbol per byte**. The estimator runs on the
+//! Datasets are raw bytes, **one symbol per byte**. [`multi_mcw`] runs on the
 //! **bitstring track**: each symbol is decomposed MSB-first into its
 //! `bits_per_symbol` bits (`(symbol >> (w−1−j)) & 1`), exactly as the MCV
 //! bitstring track, collision, Markov, compression, t-Tuple, and LRS estimators
 //! do, and the predictor runs over the binary alphabet (`k = 2`). This is the EA
-//! tool's controlling per-bit assessment (`multi_mcw_test(data.bsymbols,
-//! data.blen, 2, …)`); for 1-bit data `bsymbols == symbols`, so the EA tool's
-//! "Literal" line for binary data is the same computation. `bits_per_symbol` is
-//! clamped into `1..=8`.
+//! tool's per-bit assessment (`multi_mcw_test(data.bsymbols, data.blen, 2, …)`);
+//! for 1-bit data `bsymbols == symbols`, so the EA tool's "Literal" line for
+//! binary data is the same computation. `bits_per_symbol` is clamped into
+//! `1..=8`. For multi-bit data the EA tool also runs the raw symbols, which
+//! [`multi_mcw_literal`] reproduces.
 //!
 //! # The `len < W[3]+1` guard
 //!
 //! The EA tool returns `-1.0` (estimate could not run) when there are fewer than
 //! `W[3] + 1 = 4096` samples. This is reproduced as
-//! [`MultiMcwEstimate::unavailable`]; it never arises for the EA datasets (each
-//! has ≥ 1e6 bits).
+//! [`MultiMcwEstimate::unavailable`]; it never arises for the EA datasets (the
+//! shortest has 10,000 bits).
 
 // This module is a 1:1 transcription of the EA reference's multi_mcw_test. The
 // sliding-window bookkeeping is index- and arithmetic-heavy and uses the
@@ -91,7 +92,8 @@ const NUM_WINS: usize = 4;
 /// Minimum sample count to run the test: `W[NUM_WINS-1] + 1 = 4096`.
 pub const MIN_SAMPLES: usize = WINDOWS[NUM_WINS - 1] + 1;
 
-/// One MultiMCW (§6.3.7) prediction min-entropy result over the bitstring track.
+/// One MultiMCW (§6.3.7) prediction min-entropy result: over the bitstring track
+/// from [`multi_mcw`], over the raw symbols from [`multi_mcw_literal`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MultiMcwEstimate {
     /// The shared prediction-estimate intermediates and result (`C`, `N`,
@@ -102,8 +104,8 @@ pub struct MultiMcwEstimate {
 
 impl MultiMcwEstimate {
     /// The EA tool's "estimate did not run" sentinel (`return -1.0`), returned
-    /// for inputs shorter than [`MIN_SAMPLES`] bits. Never arises for the EA
-    /// datasets (each has ≥ 1e6 bits).
+    /// for inputs shorter than [`MIN_SAMPLES`]. Never arises for the EA datasets
+    /// (the shortest has 10,000 bits).
     #[must_use]
     pub const fn unavailable() -> Self {
         Self {
@@ -119,8 +121,9 @@ impl MultiMcwEstimate {
         }
     }
 
-    /// The per-bit MultiMCW min-entropy in bits (the EA tool's "min entropy"),
-    /// or `-1.0` when the estimate could not run.
+    /// The MultiMCW min-entropy in bits, per bit from [`multi_mcw`] and per symbol
+    /// from [`multi_mcw_literal`] (the EA tool's "min entropy"), or `-1.0` when the
+    /// estimate could not run.
     #[must_use]
     pub const fn min_entropy(&self) -> f64 {
         self.estimate.min_entropy
@@ -157,7 +160,8 @@ fn to_bitstring(symbols: &[u8], bits_per_symbol: u8) -> Vec<u8> {
 /// shared prediction estimate, or [`MultiMcwEstimate::unavailable`] when there
 /// are fewer than [`MIN_SAMPLES`] samples.
 ///
-/// The function is deterministic and does not panic.
+/// The function is deterministic. It panics when it runs on a symbol that is not
+/// below `alph_size`.
 fn multi_mcw_core(data: &[u8], alph_size: usize) -> MultiMcwEstimate {
     let len = data.len();
     if len < MIN_SAMPLES {
@@ -179,9 +183,8 @@ fn multi_mcw_core(data: &[u8], alph_size: usize) -> MultiMcwEstimate {
         vec![0i64; alph_size],
         vec![0i64; alph_size],
     ];
-    // Positions can be -1-equivalent only via i; the EA tool uses `long` and
-    // initializes to 0, then assigns real indices i (>= 0). We mirror that with
-    // i64 positions initialized to 0.
+    // The EA tool uses `long` positions, initializes them to 0, then assigns real
+    // indices i (>= 0). We mirror that with i64 positions initialized to 0.
     let mut win_poses: [Vec<i64>; NUM_WINS] = [
         vec![0i64; alph_size],
         vec![0i64; alph_size],
@@ -280,11 +283,12 @@ fn multi_mcw_core(data: &[u8], alph_size: usize) -> MultiMcwEstimate {
 ///
 /// Fewer than [`MIN_SAMPLES`] bits returns [`MultiMcwEstimate::unavailable`]
 /// (min-entropy `-1.0`, the EA tool's could-not-run sentinel). Never arises for
-/// the EA datasets (each has ≥ 1e6 bits).
+/// the EA datasets (the shortest has 10,000 bits).
 ///
 /// # Panics
 ///
-/// Does not panic.
+/// Panics when `bits_per_symbol` is 1 (or 0, which is clamped to 1) and an input
+/// of at least [`MIN_SAMPLES`] bytes holds a byte other than 0 or 1.
 #[must_use]
 pub fn multi_mcw(symbols: &[u8], bits_per_symbol: u8) -> MultiMcwEstimate {
     let bps = bits_per_symbol.clamp(1, 8);
@@ -325,8 +329,9 @@ mod tests {
     use crate::parity::{REFERENCE_TABLE, resolve_datasets_dir};
 
     /// Cross-tool parity bound — the predictor counts (C, N, max_run_len) are
-    /// exact integers, but the shared p_local bisection + final log2 run in f64
-    /// here vs long double in the EA tool, so anchors are checked at 1e-6.
+    /// exact integers, but the function that the p_local bisection evaluates runs
+    /// in f64 here and in long double in the EA tool, so anchors are checked at
+    /// 1e-6.
     const PARITY_EPS: f64 = 1.0e-6;
 
     fn multi_mcw_of_file(name: &str) -> Option<MultiMcwEstimate> {
@@ -377,7 +382,7 @@ mod tests {
 
     /// Literal-track parity: `multi_mcw_literal` matches EA v1.1.8 "Literal
     /// MultiMCW Prediction Estimate: min entropy" to within 1e-6 on every
-    /// multi-bit reference dataset (harvested 2026-06-16 via
+    /// multi-bit reference dataset (reference values from
     /// `ea_non_iid -i -a -v -v <file> <width>`). Skips datasets absent on host.
     #[test]
     fn literal_parity_multibit() {

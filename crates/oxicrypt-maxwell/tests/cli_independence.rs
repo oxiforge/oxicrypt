@@ -65,9 +65,9 @@ fn sidecar_filename_is_pinned() {
     );
 }
 
-/// 4096 samples inside 4 bits, with one full-range byte planted. Before this
-/// change the run produced a min-entropy over the retained subset while the
-/// denominator counted everything, and exited zero.
+/// 4096 samples inside 4 bits, with one full-range byte planted. The run must be
+/// refused: an estimate would cover only the retained subset while its
+/// denominator counted every sample.
 #[test]
 fn independence_refuses_a_sample_wider_than_the_declaration() {
     let mut data: Vec<u8> = (0..4096u32).map(|i| (i % 16) as u8).collect();
